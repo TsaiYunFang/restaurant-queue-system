@@ -24,8 +24,8 @@ status：0 OK、1 EMPTY（無人等待）、2 BAD_OPCODE、3 BAD_CRC、4 BAD_LEN
 ## 3. 四人分工與介面
 - A（統籌）：common/protocol.h、protocol.c、crc32.c、crc32.h、socket_utils.c、socket_utils.h；規格、libcommon.a、README 與書面報告統整。
 - B：server/server.c、worker.c、worker.h；TCP、fork、child 回收、SIGINT 安全關閉、5 秒 socket 收送逾時、Makefile、整合。
-- C：queue/queue.h、queue.c、ipc.h、ipc.c；Shared Memory、Lock、排隊邏輯；PPT 與講稿統整。
-- D：client/client.c、stress_test.c；正常 Client、多執行緒壓測、效能統計、集中測試及截圖。
+- C 負責 `queue/queue.h`、`queue/queue.c`，目前排隊邏輯與 Shared Memory／Lock 實作放在同一模組。另負責統整 PPT 與講稿。
+- D 負責 `client/client.c`、`tests/test_stress.c`，以及多執行緒壓測、效能統計、集中測試及截圖。
 
 共同介面（A/C 提供 header，B/D 引用）：
 ```c

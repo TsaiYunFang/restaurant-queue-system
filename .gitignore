@@ -29,6 +29,7 @@
 *.dylib
 
 # Executables
+/build/
 /bin/server
 /bin/client
 /bin/stress_test

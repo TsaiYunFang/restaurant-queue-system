@@ -17,17 +17,9 @@
 | Lock | 確保多個行程同時存取時資料一致（**不會有兩位客人拿到相同號碼**） |
 | 統計資料 | 在共享記憶體中統計總請求數、各 Worker 處理數、平均等待時間等 |
 
-### 1.2 本模組**不**負責（由其他組員處理）
-
-| 項目 | 負責人 |
-|------|--------|
-| Socket、自訂 Protocol、CRC32、共用函式庫 | A |
-| fork Worker、Worker 管理、SIGINT 處理、Makefile | B |
-| Multi-thread Client、壓力測試、Latency／Throughput | D |
-
 本模組只提供一組 **C API**（`queue.h`），由 B 的 Worker 收到封包、A 的協定層解析後呼叫。本模組**不碰 Socket、不印網路封包、不處理訊號**。
 
-### 1.3 在系統中的位置
+### 1.2 在系統中的位置
 
 ```
  Client Thread A/B/C ──TCP/自訂協定──▶ Worker 1..N（B）
@@ -322,34 +314,26 @@ queue_shm_destroy();                      /* shm_unlink，/dev/shm 中的物件�
 ## 7. 檔案結構與建置
 
 ```
-include/queue.h          公開 API、結構、錯誤碼
-src/queue/queue.c        實作
+queue/queue.h            公開 API、結構、錯誤碼
+queue/queue.c            排隊、Shared Memory 與 Lock 實作
 tests/test_queue.c       多行程單元測試（不需要網路）
 tools/queue_monitor.c    監看工具：attach 到共享記憶體，即時顯示排隊狀態與統計（截圖用）
-queue.mk                 本模組的建置規則，可單獨執行或被主 Makefile include
+queue/queue.mk           本模組的獨立建置規則
 ```
 
-- 編譯成 `build/libqueue.a`，Server 連結它即可。Client 不需要連結此模組。
-- 編譯參數：`-std=c11 -Wall -Wextra -D_GNU_SOURCE -pthread`，連結參數：`-pthread -lrt`
+- 獨立建置會產生 `build/libqueue.a`。根目錄 Makefile 將 `queue/queue.c` 編譯後連結到 Server。Client 不需要連結此模組。
+- 編譯使用 `-std=c11 -Wall -Wextra`，原始碼啟用 `_GNU_SOURCE`。連結使用 `-pthread -lrt`。
 - `QUEUE_SHM_NAME`、`QUEUE_CAPACITY` 可用 `-D` 覆寫；測試程式使用 `/restaurant_queue_test` 與容量 131072，不會和執行中的 Server 衝突。
 - `queue_debug_shm()` 僅供測試（T5 需要直接操作 mutex），正式程式不應使用。
 
 常用指令（在專案根目錄）：
 
 ```bash
-make -f queue.mk                     # 編譯 libqueue.a、測試、監看工具
-make -f queue.mk queue-test          # 執行 T1, T3~T6
-make -f queue.mk queue-test-nolock   # 執行 T2 無鎖對照組
-./build/queue_monitor                # Server 執行時，每秒顯示排隊狀態（-1 只印一次）
-make -f queue.mk queue-clean
-```
-
-B 併入主 Makefile 的方式（放在預設目標 `all` 之後）：
-
-```make
-include queue.mk
-server: $(SERVER_OBJS) $(QUEUE_LIB)
-	$(CC) $^ -o $@ $(QUEUE_LDLIBS)
+make -f queue/queue.mk                     # 編譯 libqueue.a、測試、監看工具
+make -f queue/queue.mk queue-test          # 執行 T1、T3～T6
+make -f queue/queue.mk queue-test-nolock   # 執行 T2 無鎖對照組
+./build/queue_monitor                      # Server 執行時，每秒顯示排隊狀態（-1 只印一次）
+make -f queue/queue.mk queue-clean
 ```
 
 ---
