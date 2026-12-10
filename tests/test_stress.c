@@ -1,5 +1,5 @@
 /*
- * client/stress_test.c —— 餐廳排隊系統 多執行緒壓力測試（D 負責）
+ * tests/test_stress.c —— 餐廳排隊系統 多執行緒壓力測試（D 負責）
  *
  * 流程：
  *   1. 建立 N 個 thread，每個 thread 先建立自己的 TCP 連線

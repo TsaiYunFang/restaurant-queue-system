@@ -4,7 +4,7 @@
 > 負責人：B｜TCP Server、Worker 管理、安全關閉、Makefile、整合測試  
 > 分支：`feature/server`｜驗收環境：Ubuntu／WSL、GCC、C11
 
-共用封包、公開介面與驗收條件依 [SPEC.md](SPEC.md)。C 的資料結構、鎖與內部操作見 [spec_c.md](spec_c.md)。下列介面差異在整合前以團隊確認的版本為準。
+共用封包、公開介面與驗收條件依 [spec.md](spec.md)。
 
 ## 1. 模組範圍與檔案
 
@@ -45,7 +45,7 @@ B 目前呼叫 `queue_init()`、`queue_execute()`、`queue_destroy()`，並透�
 | Worker ID | C 用 `0–63` 的 `worker_id` 做統計。B 採每條連線一個新 Worker。若保留這 64 個統計欄位，需確認其分組方式，避免把欄位數當成 Worker 或連線上限。 |
 | 回應欄位與上限 | 查詢 request body 為空，走整體狀態查詢。等待時間、個別票號查詢及每 Worker 統計可留在 C 內部。C 的 `QUEUE_ERR_FULL` 與 `uint64_t` 統計需依共用狀態碼、`uint32_t` 上限處理。 |
 | Shared Memory | 共用規格採匿名 `MAP_SHARED`，C 採具名 POSIX Shared Memory。兩者都可在 fork 前建立並由 Worker 繼承。若團隊採用具名方式，需確認同名物件的所有權，避免第二個 Server 啟動時清掉仍在使用的名稱。 |
-| 目錄與建置 | 目前 Makefile 使用 `queue/queue.c`、`queue/ipc.c` 和 `-Iqueue`。C 文件採 `include/queue.h`、`src/queue/queue.c` 及 `queue.mk`。拿到 C 分支原始碼後，依團隊採用的目錄與連結方式調整 Makefile。 |
+| 目錄與建置 | 根目錄 Makefile 使用 `queue/queue.c` 和 `-Iqueue`。C 的模組測試可從根目錄執行 `make -f queue/queue.mk queue-test`。 |
 
 ## 5. 建置與驗收
 
@@ -61,4 +61,4 @@ B 目前呼叫 `queue_init()`、`queue_execute()`、`queue_destroy()`，並透�
 ### 目前驗證狀態
 
 - 已以 macOS 和暫存 A／C 替身驗證 100 條連線、唯一號碼、`GET_STATS=101`、分段與錯誤封包、5 秒接收逾時、子行程回收及 `SIGINT` 關閉順序。
-- 正式 A／C／D 模組尚未出現在目前的工作目錄。Ubuntu／WSL 整合時，優先驗證 C 的統計與共享記憶體生命週期，其次是 A 的錯誤回應 `opcode`、D 的操作與壓測程式。
+- C／D 模組已合入，A 的共用協定尚待合入。Ubuntu／WSL 整合時，先對齊 B、C 的 API，再驗證 C 的統計與共享記憶體生命週期、A 的錯誤回應 `opcode`，以及 D 的操作與壓測程式。

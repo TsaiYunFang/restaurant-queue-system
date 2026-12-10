@@ -2,7 +2,7 @@
 
 #include "protocol.h"
 
-/* SPEC.md 定義的 status 與 recv_request 回傳碼。 */
+/* docs/spec.md 定義的 status 與 recv_request 回傳碼。 */
 enum {
     WORKER_BAD_CRC = 3,
     WORKER_BAD_LENGTH = 4,
