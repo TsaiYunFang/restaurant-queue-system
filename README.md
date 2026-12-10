@@ -1,16 +1,36 @@
-# restaurant-queue-system
-High-Concurrency Restaurant Queuing and Calling System - Network Systems Final Project
+# Restaurant Queue System
 
-## 專案目錄
+[中文版 README](README_zh.md)
 
-| 位置 | 內容 |
-| --- | --- |
-| `server/` | TCP Server 與 Worker |
-| `client/` | 互動式 Client |
-| `queue/` | 排隊邏輯、共享記憶體與 C 模組建置規則 |
-| `common/` | 共用協定、CRC32 與 socket 函式，隨 A 模組合入 |
-| `tests/` | 模組測試與 TCP 壓測程式 |
-| `tools/` | 排隊狀態監看工具 |
-| `docs/` | [共用規格](docs/spec.md)、[B 的 Server 規格](docs/spec_b.md)、[C 的排隊與 IPC 規格](docs/spec_c.md) |
 
-在 Ubuntu／WSL 的專案根目錄執行 `make -f queue/queue.mk queue-test` 可單獨驗證排隊模組。共用協定與跨模組介面整合完成後，從根目錄執行 `make` 建置整套程式。
+<p align="center">
+  <img src="https://img.shields.io/badge/C-C11-00599C?logo=c&amp;logoColor=white" alt="C11">
+  <img src="https://img.shields.io/badge/Compiler-GCC-A42E2B?logo=gnu&amp;logoColor=white" alt="GCC">
+  <img src="https://img.shields.io/badge/Build-GNU%20Make-555555?logo=gnu&amp;logoColor=white" alt="GNU Make">
+  <img src="https://img.shields.io/badge/Platform-Ubuntu%20%2F%20WSL-E95420?logo=ubuntu&amp;logoColor=white" alt="Ubuntu / WSL">
+  <img src="https://img.shields.io/badge/Protocol-TCP-2563EB" alt="TCP">
+</p>
+
+
+---
+
+A network systems course project written in C11. The system lets customers take a number and check the queue, and lets staff call the next number. A TCP server forks one worker per connection. Workers share queue state in shared memory.
+
+## Build and run
+
+Use Ubuntu or Ubuntu on WSL with GCC and Make. Run commands from the repository root. The full build is pending the shared protocol module and Server–Queue API integration. The queue tests can run independently.
+
+```sh
+make -f queue/queue.mk queue-test
+```
+
+Once integration is complete, build with `make` and start the server with `./bin/server 9000`. In another terminal, run `./bin/client 127.0.0.1 9000` for interactive use or `./bin/stress_test 127.0.0.1 9000 100` against a freshly started server to test 100 concurrent connections.
+
+## Team and responsibilities
+
+| Role | GitHub | Responsibilities |
+| --- | --- | --- |
+| A | [TsaiYunFang](https://github.com/TsaiYunFang) | Shared protocol, CRC32, socket utilities and project coordination |
+| B | [Ynn622](https://github.com/Ynn622) | TCP server, worker processes, graceful shutdown and build integration |
+| C | [xxuaan115ab8012](https://github.com/xxuaan115ab8012) | Queue logic, shared memory and locking |
+| D | [yhcsy](https://github.com/yhcsy) | Interactive client, concurrent stress testing and performance metrics |
