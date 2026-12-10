@@ -29,6 +29,9 @@
 *.dylib
 
 # Executables
+/bin/server
+/bin/client
+/bin/stress_test
 *.exe
 *.out
 *.app
