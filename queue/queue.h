@@ -43,7 +43,8 @@ typedef enum {
     QUEUE_ERR_INVALID  = -3,  /* 參數錯誤（NULL、worker_id 超出範圍） */
     QUEUE_ERR_NOT_INIT = -4,  /* 尚未 create/attach，或 magic 不符 */
     QUEUE_ERR_SYS      = -5,  /* 系統呼叫失敗，細節看 errno */
-    QUEUE_ERR_LOCK     = -6   /* mutex 不可復原（ENOTRECOVERABLE） */
+    QUEUE_ERR_LOCK     = -6,  /* mutex 不可復原（ENOTRECOVERABLE） */
+    QUEUE_ERR_LIMIT    = -7   /* 號碼或網路回應的請求計數已達上限 */
 } queue_err_t;
 
 /* ===================== 共享記憶體資料結構 ===================== */
@@ -129,17 +130,52 @@ int  queue_shm_destroy(void);
 
 /* ===================== 業務操作 ===================== */
 
-/* 取號 */
+/*
+ * 用途：取下一張號碼牌並記錄這次請求。
+ * worker_id：取號所屬的統計欄位索引，範圍為 0 到 QUEUE_MAX_WORKERS - 1。
+ * out：輸出參數，成功時填入新號碼與前方等待人數。
+ * 回傳值：QUEUE_OK 成功，失敗時回傳 queue_err_t，例如佇列已滿或號碼耗盡。
+ */
 int queue_take_ticket(int worker_id, queue_take_result_t *out);
 
 /* 查詢：ticket_no == 0 只查整體狀態；否則同時回傳該號碼狀態 */
 int queue_query(int worker_id, uint32_t ticket_no, queue_status_t *out);
 
-/* 叫號 */
+/*
+ * 用途：叫下一號並記錄這次請求與已叫號客人的等待時間。
+ * worker_id：叫號所屬的統計欄位索引，範圍為 0 到 QUEUE_MAX_WORKERS - 1。
+ * out：輸出參數，成功時填入叫到的號碼、剩餘人數與等待時間。
+ * 回傳值：QUEUE_OK 成功，QUEUE_ERR_EMPTY 表示無人等待，其餘錯誤見 queue_err_t。
+ */
 int queue_call_next(int worker_id, queue_call_result_t *out);
 
 /* 取得統計快照（status 可為 NULL）。不計入 total_requests。 */
 int queue_get_stats(queue_stats_t *out, queue_status_t *status);
+
+typedef enum {
+    QUEUE_REQUEST_UNKNOWN,
+    QUEUE_REQUEST_TAKE,
+    QUEUE_REQUEST_QUERY,
+    QUEUE_REQUEST_CALL,
+    QUEUE_REQUEST_STATS
+} queue_request_kind_t;
+
+typedef struct {
+    uint32_t ticket;
+    uint32_t current;
+    uint32_t waiting;
+    uint32_t total_requests;
+} queue_request_result_t;
+
+/*
+ * 用途：在同一次持鎖期間計入一個網路請求、執行操作並取得回應快照。
+ * worker_id：統計欄位索引，範圍為 0 到 QUEUE_MAX_WORKERS - 1。
+ * kind：已由 Server 驗證封包後判定的操作，未知指令傳入 QUEUE_REQUEST_UNKNOWN。
+ * out：輸出參數，成功時填入回應快照，未使用的 ticket 填 0。
+ * 回傳值：QUEUE_OK 成功，其餘為 queue_err_t 的錯誤碼。
+ */
+int queue_process_request(int worker_id, queue_request_kind_t kind,
+                          queue_request_result_t *out);
 
 /* ===================== 工具 ===================== */
 

@@ -235,6 +235,39 @@ int queue_shm_destroy(void)
 
 /* ===================== 業務操作 ===================== */
 
+/*
+ * 用途：在持鎖時發出下一張號碼牌。
+ * worker_id：取號所屬的統計欄位索引。
+ * out：輸出參數，成功時填入號碼與前方人數。
+ * 回傳值：QUEUE_OK 成功，QUEUE_ERR_FULL 佇列已滿，QUEUE_ERR_LIMIT 號碼耗盡。
+ */
+static int take_ticket_locked(int worker_id, queue_take_result_t *out)
+{
+    queue_shm_t *s = g_shm;
+    if (waiting_count_locked(s) >= s->capacity) {
+        s->stats.rejected_full++;
+        return QUEUE_ERR_FULL;
+    }
+    /* 保留下一個可表示的號碼，避免遞增後回繞為 0。 */
+    if (s->next_ticket == UINT32_MAX)
+        return QUEUE_ERR_LIMIT;
+
+    uint32_t n = s->next_ticket;
+    queue_ticket_t *t = &s->ring[n % s->capacity];
+    t->ticket_no    = n;
+    t->taken_by     = (uint32_t)worker_id;
+    t->take_time_ns = now_ns();
+
+    /* 號碼牌寫完才推進 next_ticket，讓等待區間包含這張號碼牌。 */
+    s->next_ticket = n + 1u;
+
+    s->stats.take_count++;
+    out->ticket_no     = n;
+    out->waiting_ahead = n - 1u - s->current_called;
+
+    return QUEUE_OK;
+}
+
 int queue_take_ticket(int worker_id, queue_take_result_t *out)
 {
     int rc;
@@ -245,30 +278,11 @@ int queue_take_ticket(int worker_id, queue_take_result_t *out)
     if ((rc = queue_lock()) != QUEUE_OK)
         return rc;
 
-    queue_shm_t *s = g_shm;
-    s->stats.total_requests++;
-    s->stats.per_worker[worker_id]++;
-
-    if (waiting_count_locked(s) >= s->capacity) {
-        s->stats.rejected_full++;
-        queue_unlock();
-        return QUEUE_ERR_FULL;
-    }
-
-    uint32_t n = s->next_ticket;
-    queue_ticket_t *t = &s->ring[n % s->capacity];
-    t->ticket_no    = n;
-    t->taken_by     = (uint32_t)worker_id;
-    t->take_time_ns = now_ns();
-
-    s->next_ticket = n + 1u;                 /* ← 提交點 */
-
-    s->stats.take_count++;
-    out->ticket_no     = n;
-    out->waiting_ahead = n - 1u - s->current_called;
-
+    g_shm->stats.total_requests++;
+    g_shm->stats.per_worker[worker_id]++;
+    rc = take_ticket_locked(worker_id, out);
     queue_unlock();
-    return QUEUE_OK;
+    return rc;
 }
 
 static void fill_status_locked(const queue_shm_t *s, uint32_t ticket_no,
@@ -312,23 +326,16 @@ int queue_query(int worker_id, uint32_t ticket_no, queue_status_t *out)
     return QUEUE_OK;
 }
 
-int queue_call_next(int worker_id, queue_call_result_t *out)
+/*
+ * 用途：在持鎖時叫下一號並更新等待時間統計。
+ * out：輸出參數，成功時填入叫到的號碼、剩餘人數與等待時間。
+ * 回傳值：QUEUE_OK 成功，QUEUE_ERR_EMPTY 表示無人等待。
+ */
+static int call_next_locked(queue_call_result_t *out)
 {
-    int rc;
-    if (out == NULL || check_worker(worker_id) != QUEUE_OK)
-        return QUEUE_ERR_INVALID;
-    if ((rc = check_ready()) != QUEUE_OK)
-        return rc;
-    if ((rc = queue_lock()) != QUEUE_OK)
-        return rc;
-
     queue_shm_t *s = g_shm;
-    s->stats.total_requests++;
-    s->stats.per_worker[worker_id]++;
-
     if (waiting_count_locked(s) == 0) {
         s->stats.call_empty++;
-        queue_unlock();
         return QUEUE_ERR_EMPTY;
     }
 
@@ -338,7 +345,8 @@ int queue_call_next(int worker_id, queue_call_result_t *out)
     if (waited < 0)
         waited = 0;
 
-    s->current_called = n;                   /* ← 提交點 */
+    /* 取得號碼牌的等待時間後，才推進目前叫號。 */
+    s->current_called = n;
 
     s->stats.call_count++;
     s->stats.total_wait_ns += waited;
@@ -349,8 +357,24 @@ int queue_call_next(int worker_id, queue_call_result_t *out)
     out->remaining = waiting_count_locked(s);
     out->waited_ns = waited;
 
-    queue_unlock();
     return QUEUE_OK;
+}
+
+int queue_call_next(int worker_id, queue_call_result_t *out)
+{
+    int rc;
+    if (out == NULL || check_worker(worker_id) != QUEUE_OK)
+        return QUEUE_ERR_INVALID;
+    if ((rc = check_ready()) != QUEUE_OK)
+        return rc;
+    if ((rc = queue_lock()) != QUEUE_OK)
+        return rc;
+
+    g_shm->stats.total_requests++;
+    g_shm->stats.per_worker[worker_id]++;
+    rc = call_next_locked(out);
+    queue_unlock();
+    return rc;
 }
 
 int queue_get_stats(queue_stats_t *out, queue_status_t *status)
@@ -372,6 +396,64 @@ int queue_get_stats(queue_stats_t *out, queue_status_t *status)
     return QUEUE_OK;
 }
 
+int queue_process_request(int worker_id, queue_request_kind_t kind,
+                          queue_request_result_t *out)
+{
+    int rc;
+    if (out == NULL || check_worker(worker_id) != QUEUE_OK)
+        return QUEUE_ERR_INVALID;
+    if ((rc = check_ready()) != QUEUE_OK)
+        return rc;
+    if ((rc = queue_lock()) != QUEUE_OK)
+        return rc;
+
+    queue_shm_t *s = g_shm;
+    /* 共享統計用 uint64_t，網路回應只有 uint32_t，先檢查才累加。 */
+    if (s->stats.total_requests >= UINT32_MAX) {
+        queue_unlock();
+        return QUEUE_ERR_LIMIT;
+    }
+
+    /* 通過驗證且未達計數上限的請求在這裡計一次，包含統計、未知指令及空隊列叫號。 */
+    s->stats.total_requests++;
+    s->stats.per_worker[worker_id]++;
+    uint32_t ticket = 0;
+    switch (kind) {
+    case QUEUE_REQUEST_TAKE: {
+        queue_take_result_t taken = {0};
+        rc = take_ticket_locked(worker_id, &taken);
+        ticket = taken.ticket_no;
+        break;
+    }
+    case QUEUE_REQUEST_QUERY:
+        s->stats.query_count++;
+        break;
+    case QUEUE_REQUEST_CALL: {
+        queue_call_result_t called = {0};
+        rc = call_next_locked(&called);
+        ticket = called.ticket_no;
+        break;
+    }
+    case QUEUE_REQUEST_STATS:
+        break;
+    default:
+        rc = QUEUE_ERR_INVALID;
+        break;
+    }
+
+    /* 在解鎖前複製這次操作的結果，讓回應欄位來自同一份狀態。 */
+    if (rc == QUEUE_OK) {
+        *out = (queue_request_result_t){
+            .ticket = ticket,
+            .current = s->current_called,
+            .waiting = waiting_count_locked(s),
+            .total_requests = (uint32_t)s->stats.total_requests
+        };
+    }
+    queue_unlock();
+    return rc;
+}
+
 /* ===================== 工具 ===================== */
 
 const char *queue_strerror(int err)
@@ -384,6 +466,7 @@ const char *queue_strerror(int err)
     case QUEUE_ERR_NOT_INIT: return "queue not initialized";
     case QUEUE_ERR_SYS:      return "system call failed";
     case QUEUE_ERR_LOCK:     return "lock not recoverable";
+    case QUEUE_ERR_LIMIT:    return "queue counter limit reached";
     default:                 return "unknown error";
     }
 }
