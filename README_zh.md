@@ -16,13 +16,49 @@
 
 ## 建置與執行
 
-請在 Ubuntu 或 WSL 上的 Ubuntu 使用 GCC 和 Make，並從專案根目錄執行指令。完整建置仍待共用協定模組合入，以及 Server 與 Queue 的 API 整合。目前可以單獨執行排隊模組測試。
+請在 Ubuntu 或 WSL 上的 Ubuntu 使用 GCC 和 Make，並從專案根目錄執行指令。Server 已接上 Queue。完整 `make` 仍需等 `common/` 的共用協定程式合入，目前可以單獨執行 Queue 測試。
+
+### 1. 建置並啟動 Server
+
+共用協定合入後，在第一個終端機執行以下指令。
+
+```sh
+make
+./bin/server 9000
+```
+
+看到 `Listening on 127.0.0.1:9000` 就表示 Server 已開始監聽。保持這個終端機開啟，結束時按 `Ctrl+C`，Server 會停止接線並釋放共享排隊狀態。
+
+### 2. 啟動 Client
+
+在同一個 Ubuntu／WSL 環境另開終端機，從專案根目錄執行。
+
+```sh
+./bin/client 127.0.0.1 9000
+```
+
+選單的 `1` 是取號、`2` 是查詢、`3` 是叫下一號、`4` 是查看統計、`0` 是離開。可依序輸入 `1`、`2`、`3`、`4`、`0`，每次按 Enter，試跑一遍基本流程。
+
+### 3. 執行壓測
+
+在第一個終端機重新啟動 Server。讓壓測成為這次啟動後的第一批請求，再到第二個終端機執行。
+
+```sh
+./bin/stress_test 127.0.0.1 9000 100
+```
+
+預期顯示 `RESULT: PASS`、號碼 `1..100`、`STATS total_req` 為 `101`，以及 `QUERY waiting` 為 `100`。在指令最後加上 `result.csv`，可把逐筆結果存成 CSV。
+
+### Queue 測試與監看工具
+
+前兩條指令會各自建置並執行 Queue 測試。執行監看工具時，請讓 Server 在另一個終端機保持運作。`-1` 只顯示一次，省略則每秒更新。
 
 ```sh
 make -f queue/queue.mk queue-test
+make -f queue/queue.mk queue-test-nolock
+make -f queue/queue.mk build/queue_monitor
+./build/queue_monitor -1
 ```
-
-整合完成後，執行 `make` 建置，再用 `./bin/server 9000` 啟動 Server。另開終端機執行 `./bin/client 127.0.0.1 9000`，或對剛啟動的 Server 執行 `./bin/stress_test 127.0.0.1 9000 100`，測試 100 條同時連線。
 
 ## 組員與分工
 
