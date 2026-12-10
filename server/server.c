@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "queue.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -21,6 +22,7 @@ static volatile sig_atomic_t shutdown_requested;
 /*
  * 用途：記錄關閉要求，或以 SIGCHLD 喚醒等待中的 master。
  * signal_number：收到的訊號編號。
+ * 回傳值：無。
  */
 static void handle_signal(int signal_number)
 {
@@ -36,6 +38,7 @@ static void handle_signal(int signal_number)
  */
 static int setup_signals(sigset_t *wait_mask)
 {
+    /* 平時阻擋這兩個訊號，由 pselect 切換遮罩時一併進入等待。 */
     sigset_t blocked_signals;
     sigemptyset(&blocked_signals);
     sigaddset(&blocked_signals, SIGINT);
@@ -55,6 +58,7 @@ static int setup_signals(sigset_t *wait_mask)
     if (sigaction(SIGCHLD, &action, NULL) == -1) {
         return -1;
     }
+    /* 讓已斷線的 Client 造成的寫入錯誤走一般 I/O 錯誤處理。 */
     action.sa_handler = SIG_IGN;
     action.sa_flags = 0;
     return sigaction(SIGPIPE, &action, NULL);
@@ -78,6 +82,7 @@ static int open_listener(uint16_t port)
         .sin_port = htons(port),
         .sin_addr = {.s_addr = inet_addr(listen_address)}
     };
+    /* fd_set 只能容納小於 FD_SETSIZE 的 fd。 */
     if (listener >= FD_SETSIZE) {
         close(listener);
         errno = EMFILE;
@@ -100,10 +105,11 @@ static int open_listener(uint16_t port)
 /*
  * 用途：回收 child。關閉期間可等待到所有 child 都結束。
  * options：平時傳入 WNOHANG，關閉時傳入 0。
- * 回傳值：0 表示已回收目前可回收的 child，-1 表示 waitpid 失敗。
+ * 回傳值：0 表示目前沒有可回收的 child 或所有 child 均已結束，-1 表示 waitpid 失敗。
  */
 static int reap_children(int options)
 {
+    /* 一次 SIGCHLD 可能代表多個 child 已退出，持續回收到 waitpid 回報沒有可回收的 child。 */
     for (;;) {
         pid_t child = waitpid(-1, NULL, options);
         if (child > 0 || (child == -1 && errno == EINTR)) {
@@ -120,17 +126,17 @@ static int reap_children(int options)
  * 用途：在 child 處理一條 TCP 連線並結束程序。
  * client_fd：由 accept 取得的連線 socket。
  * listener：由 master 繼承的監聽 socket，child 會關閉其副本。
- * state：共用排隊狀態。
  * wait_mask：child 恢復執行時使用的訊號遮罩。
+ * 回傳值：無。此函式會以 _exit() 結束 child。
  */
-static void serve_client(int client_fd, int listener, QueueState *state,
-                         const sigset_t *wait_mask)
+static void serve_client(int client_fd, int listener, const sigset_t *wait_mask)
 {
     close(listener);
 
-    /* 終端機的 Ctrl-C 可能同時送到兩個程序，由 master 負責關閉流程。 */
+    /* Ctrl-C 會送給前景程序群組。Child 先設定忽略 SIGINT，再解除阻擋，讓 master 統一收尾。 */
     struct sigaction ignore_interrupt = {.sa_handler = SIG_IGN};
     sigemptyset(&ignore_interrupt.sa_mask);
+    /* 連線轉為阻塞模式，並限制個別 socket 收送呼叫的等待時間。 */
     const struct timeval timeout = {.tv_sec = SOCKET_TIMEOUT_SECONDS};
     int flags = fcntl(client_fd, F_GETFL);
     if (flags == -1 || sigaction(SIGINT, &ignore_interrupt, NULL) == -1 ||
@@ -143,19 +149,19 @@ static void serve_client(int client_fd, int listener, QueueState *state,
         _exit(EXIT_FAILURE);
     }
 
-    int result = worker_handle_request(client_fd, state);
+    int result = worker_handle_request(client_fd);
     close(client_fd);
+    /* _exit() 略過 fork 前繼承的 stdio 緩衝區及 atexit 處理。 */
     _exit(result == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
 /*
  * 用途：接受連線並為每條連線 fork 一個 child，直到收到關閉訊號。
  * listener：master 的非阻塞監聽 socket。
- * state：共用排隊狀態。
  * wait_mask：pselect 等待時使用的訊號遮罩。
  * 回傳值：0 正常停止，-1 表示監聽或回收程序失敗並設定 errno。
  */
-static int accept_clients(int listener, QueueState *state, const sigset_t *wait_mask)
+static int accept_clients(int listener, const sigset_t *wait_mask)
 {
     while (!shutdown_requested) {
         if (reap_children(WNOHANG) == -1) {
@@ -185,9 +191,10 @@ static int accept_clients(int listener, QueueState *state, const sigset_t *wait_
             return -1;
         }
 
+        /* 每條連線由獨立的 child 處理，master 繼續接收下一條連線。 */
         pid_t child = fork();
         if (child == 0) {
-            serve_client(client_fd, listener, state, wait_mask);
+            serve_client(client_fd, listener, wait_mask);
         }
         if (child == -1) {
             perror("fork");
@@ -231,9 +238,11 @@ int main(int argc, char *argv[])
         perror("open listener");
         return EXIT_FAILURE;
     }
-    QueueState *state = queue_init();
-    if (state == NULL) {
-        fprintf(stderr, "Failed to initialize shared queue state.\n");
+    /* 在第一次 fork 前先建立共享記憶體，後續的 child 都會繼承映射。 */
+    int queue_result = queue_shm_create();
+    if (queue_result != QUEUE_OK) {
+        fprintf(stderr, "Failed to initialize shared queue state: %s\n",
+                queue_strerror(queue_result));
         close(listener);
         return EXIT_FAILURE;
     }
@@ -241,7 +250,7 @@ int main(int argc, char *argv[])
     printf("Listening on %s:%lu\n", listen_address, port);
     fflush(stdout);
     int exit_status = EXIT_SUCCESS;
-    if (accept_clients(listener, state, &wait_mask) == -1) {
+    if (accept_clients(listener, &wait_mask) == -1) {
         perror("serve connections");
         exit_status = EXIT_FAILURE;
     }
@@ -252,6 +261,11 @@ int main(int argc, char *argv[])
         perror("wait for workers");
         return EXIT_FAILURE;
     }
-    queue_destroy(state);
+    queue_result = queue_shm_destroy();
+    if (queue_result != QUEUE_OK) {
+        fprintf(stderr, "Failed to release shared queue state: %s\n",
+                queue_strerror(queue_result));
+        return EXIT_FAILURE;
+    }
     return exit_status;
 }

@@ -18,13 +18,49 @@ A network systems course project written in C11. The system lets customers take 
 
 ## Build and run
 
-Use Ubuntu or Ubuntu on WSL with GCC and Make. Run commands from the repository root. The full build is pending the shared protocol module and Server–Queue API integration. The queue tests can run independently.
+Run these commands from the repository root on Ubuntu or Ubuntu on WSL with GCC and Make. The Server and Queue are connected. Building the TCP executables with `make` requires the shared protocol sources in `common/`, which are still pending. The Queue tests can run independently.
+
+### 1. Build and start the Server
+
+Once the protocol sources are available, run this in Terminal 1.
+
+```sh
+make
+./bin/server 9000
+```
+
+Keep this terminal open. The Server is ready when it prints `Listening on 127.0.0.1:9000`. Press `Ctrl+C` here to stop it and release the shared queue state.
+
+### 2. Run the Client
+
+Open Terminal 2 in the same Ubuntu or WSL environment and run this from the repository root.
+
+```sh
+./bin/client 127.0.0.1 9000
+```
+
+The menu accepts `1` to take a number, `2` to check the queue, `3` to call the next number, `4` to show request statistics, and `0` to exit. To try the full flow, enter `1`, `2`, `3`, `4`, then `0`, pressing Enter after each choice.
+
+### 3. Run the stress test
+
+Start a fresh Server in Terminal 1, then run this in Terminal 2 before sending any Client requests.
+
+```sh
+./bin/stress_test 127.0.0.1 9000 100
+```
+
+Expect `RESULT: PASS`, tickets `1..100`, `STATS total_req` of `101`, and `QUERY waiting` of `100`. Append `result.csv` to the command to save the per-request results.
+
+### Queue tests and monitor
+
+The first two commands build and run the Queue tests directly. To use the monitor, keep the Server running in another terminal. Omit `-1` to refresh once per second.
 
 ```sh
 make -f queue/queue.mk queue-test
+make -f queue/queue.mk queue-test-nolock
+make -f queue/queue.mk build/queue_monitor
+./build/queue_monitor -1
 ```
-
-Once integration is complete, build with `make` and start the server with `./bin/server 9000`. In another terminal, run `./bin/client 127.0.0.1 9000` for interactive use or `./bin/stress_test 127.0.0.1 9000 100` against a freshly started server to test 100 concurrent connections.
 
 ## Team and responsibilities
 

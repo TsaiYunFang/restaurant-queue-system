@@ -37,8 +37,6 @@
 #define RC_OPCODE_MISMATCH  (-11)
 #define RC_NOT_RUN          (-12)         /* 沒有連線所以沒送出 */
 
-/* OP_STATS 的預期值尚待全組確認：A 的 SPEC 計入自己（N+1），C 的實作不計入（N） */
-
 typedef struct {
     int      id;
     int      connected;     /* 1 = 連線成功 */
@@ -307,19 +305,14 @@ int main(int argc, char **argv) {
     }
 
     /* 先送 STATS 再送 QUERY，STATS 的數字才會對應 SPEC 驗收的「N 個取號 + 1 個 STATS」 */
-    /* STATS 預期值尚待全組確認：A 的 SPEC 計入 STATS 本身（N+1），C 的實作不計入（N）。
-     * 定案前兩者都接受；定案後把 STATS_ACCEPT_A 或 STATS_ACCEPT_C 改成 0。 */
-    #define STATS_ACCEPT_A 1
-    #define STATS_ACCEPT_C 1
     bool stats_ok = false;
     QueueReply s;
     int rc = do_request(OP_STATS, &s);
     if (rc == 0 && s.status == ST_OK) {
-        uint32_t expect_a = (uint32_t)ok + 1, expect_c = (uint32_t)ok;
-        stats_ok = (STATS_ACCEPT_A && s.total_requests == expect_a) ||
-                   (STATS_ACCEPT_C && s.total_requests == expect_c);
-        printf("STATS total_req   : %u      %s (A spec expects %u / C impl expects %u)\n",
-               s.total_requests, pass(stats_ok), expect_a, expect_c);
+        uint32_t expected = (uint32_t)ok + 1;
+        stats_ok = s.total_requests == expected;
+        printf("STATS total_req   : %u      %s (expect %u)\n",
+               s.total_requests, pass(stats_ok), expected);
     } else {
         printf("STATS             : 失敗（rc=%d, status=%u）  FAIL\n", rc, rc == 0 ? s.status : 0);
     }
