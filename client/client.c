@@ -57,6 +57,7 @@ static pthread_mutex_t  g_print_lock = PTHREAD_MUTEX_INITIALIZER;
 /* 主 thread 與背景 thread 都會輸出，用鎖避免兩行文字交錯 */
 static void say(const char *fmt, ...) {
     va_list ap;
+
     pthread_mutex_lock(&g_print_lock);
     va_start(ap, fmt);
     vprintf(fmt, ap);
@@ -72,25 +73,25 @@ static void sleep_ms(long ms) {
 
 static const char *rc_str(int rc) {
     switch (rc) {
-    case RC_CONNECT_FAIL:    return "無法連線到伺服器";
-    case RC_OPCODE_MISMATCH: return "回應的指令與請求不符";
-    case -1:                 return "連線中斷或逾時";
-    case -2:                 return "回應封包 CRC 錯誤";
-    case -3:                 return "回應封包長度錯誤";
-    case -4:                 return "回應封包長度過大";
-    default:                 return "未知錯誤";
+    case RC_CONNECT_FAIL:    return "Unable to connect to the server";
+    case RC_OPCODE_MISMATCH: return "Response opcode does not match the request";
+    case -1:                 return "Connection interrupted or timed out";
+    case -2:                 return "Response packet CRC error";
+    case -3:                 return "Response packet length error";
+    case -4:                 return "Response packet length exceeds limit";
+    default:                 return "Unknown error";
     }
 }
 
 static const char *status_str(uint32_t st) {
     switch (st) {
-    case ST_OK:             return "成功";
-    case ST_EMPTY:          return "目前沒有客人在排隊";
-    case ST_BAD_OPCODE:     return "指令錯誤";
-    case ST_BAD_CRC:        return "封包損毀（CRC 錯誤）";
-    case ST_BAD_LENGTH:     return "封包長度錯誤";
-    case ST_INTERNAL_ERROR: return "伺服器內部錯誤";
-    default:                return "未知狀態";
+    case ST_OK:             return "Success";
+    case ST_EMPTY:          return "There are currently no guests in the queue";
+    case ST_BAD_OPCODE:     return "Invalid opcode";
+    case ST_BAD_CRC:        return "Packet damaged (CRC error)";
+    case ST_BAD_LENGTH:     return "Invalid packet length";
+    case ST_INTERNAL_ERROR: return "Internal server error";
+    default:                return "Unknown status";
     }
 }
 
@@ -146,16 +147,16 @@ static void *watcher_main(void *arg) {
         int rc = do_request(OP_QUERY, &r);
 
         if (rc != 0) {
-            if (!lost) say("\n[通知] 與伺服器失去連線（%s），持續重試中\n> ", rc_str(rc));
+            if (!lost) say("\n[Notification] Lost connection to the server (%s); retrying\n> ", rc_str(rc));
             lost = true;
         } else if (r.status != ST_OK) {
-            say("\n[通知] 查詢失敗：%s\n> ", status_str(r.status));
+            say("\n[Notification] Query failed: %s\n> ", status_str(r.status));
         } else {
-            if (lost) say("\n[通知] 已重新連線\n> ");
+            if (lost) say("\n[Notification] Reconnected\n> ");
             lost = false;
 
             if (r.current >= my) {
-                say("\n[通知] 輪到您了！請 #%u 號客人入座\n> ", my);
+                say("\n[Notification] It's your turn! Please seat guest #%u\n> ", my);
                 break;
             }
             if (my != last_ticket) {                 /* 新號碼：以取號當下的狀態為基準 */
@@ -163,7 +164,7 @@ static void *watcher_main(void *arg) {
                 last_current = atomic_load(&g_take_current);
             }
             if (r.current != last_current) {
-                say("\n[通知] 目前叫號 #%u，您前面還有 %u 位\n> ",
+                say("\n[Notification] Current number is #%u; %u guests ahead of you\n> ",
                     r.current, my - r.current - 1);
                 last_current = r.current;
             }
@@ -186,7 +187,7 @@ static void start_watcher(void) {
     atomic_store(&g_watcher_running, true);
     if (pthread_create(&g_watcher, NULL, watcher_main, NULL) != 0) {
         atomic_store(&g_watcher_running, false);
-        say("無法啟動背景查詢 thread，請改用選項 2 手動查詢\n");
+        say("Unable to start the background query thread; use option 2 for manual queries\n");
         return;
     }
     g_watcher_started = true;
@@ -201,11 +202,11 @@ static void stop_watcher(void) {
 
 static bool request_ok(int rc, const QueueReply *r) {
     if (rc != 0) {
-        say("錯誤：%s（%s:%s）\n", rc_str(rc), g_host, g_port);
+        say("Error: %s (%s:%s)\n", rc_str(rc), g_host, g_port);
         return false;
     }
     if (r->status != ST_OK) {
-        say("伺服器回應：%s（status=%u）\n", status_str(r->status), r->status);
+        say("Server response: %s (status=%u)\n", status_str(r->status), r->status);
         return false;
     }
     return true;
@@ -219,8 +220,8 @@ static void cmd_take(void) {
     uint32_t ahead = (r.ticket > r.current) ? r.ticket - r.current - 1 : 0;
     atomic_store(&g_take_current, r.current);
     atomic_store(&g_ticket_no, r.ticket);
-    say("您的號碼：#%u，前面還有 %u 位（目前叫號 #%u）\n", r.ticket, ahead, r.current);
-    say("已開始每 %d 秒自動查詢，輪到您時會通知\n", POLL_INTERVAL_MS / 1000);
+    say("Your ticket: #%u, %u guests ahead (current number #%u)\n", r.ticket, ahead, r.current);
+    say("Automatic queries start every %d seconds; you will be notified when it is your turn\n", POLL_INTERVAL_MS / 1000);
     start_watcher();
 }
 
@@ -229,29 +230,29 @@ static void cmd_query(void) {
     int rc = do_request(OP_QUERY, &r);
     if (!request_ok(rc, &r)) return;
 
-    say("目前叫號：#%u，等待人數：%u\n", r.current, r.waiting);
+    say("Current number: #%u, waiting: %u\n", r.current, r.waiting);
     uint32_t my = atomic_load(&g_ticket_no);
     if (my == 0) return;
     if (my <= r.current)
-        say("您的號碼 #%u：已輪到您\n", my);
+        say("Your number #%u: it's your turn\n", my);
     else
-        say("您的號碼 #%u：前面還有 %u 位\n", my, my - r.current - 1);
+        say("Your number #%u: %u guests ahead\n", my, my - r.current - 1);
 }
 
 static void cmd_call(void) {
     QueueReply r;
     int rc = do_request(OP_CALL, &r);
     if (rc != 0) { request_ok(rc, &r); return; }
-    if (r.status == ST_EMPTY) { say("目前沒有客人在排隊\n"); return; }
+    if (r.status == ST_EMPTY) { say("There are currently no guests in the queue\n"); return; }
     if (!request_ok(rc, &r)) return;
-    say("請 #%u 號客人入座，還有 %u 位等待\n", r.ticket, r.waiting);
+    say("Please seat guest #%u; %u guests still waiting\n", r.ticket, r.waiting);
 }
 
 static void cmd_stats(void) {
     QueueReply r;
     int rc = do_request(OP_STATS, &r);
     if (!request_ok(rc, &r)) return;
-    say("伺服器累計請求數：%u（目前叫號 #%u，等待 %u 位）\n",
+    say("Server request total: %u (current number #%u, waiting %u)\n",
         r.total_requests, r.current, r.waiting);
 }
 
@@ -278,43 +279,43 @@ static long read_choice(void) {
 /* 沒有在命令列指定身分時，啟動後詢問 */
 static role_t ask_role(void) {
     for (;;) {
-        say("\n請選擇身分：\n"
-            "1. 顧客\n"
-            "2. 店員\n"
-            "0. 離開\n"
+        say("\nPlease select a role:\n"
+            "1. Customer\n"
+            "2. Staff\n"
+            "0. Exit\n"
             "> ");
         long c = read_choice();
         if (c == -1 || c == 0) return ROLE_NONE;
         if (c == 1) return ROLE_CUSTOMER;
         if (c == 2) return ROLE_STAFF;
-        say("請輸入 0 到 2\n");
+        say("Please enter 0 to 2\n");
     }
 }
 
 static void customer_loop(void) {
     for (;;) {
-        say("\n===== 餐廳排隊系統（顧客）=====\n"
-            "1. 取號\n"
-            "2. 查詢排隊狀態\n"
-            "0. 離開\n"
+        say("\n===== Restaurant Queue System (Customer) =====\n"
+            "1. Take a number\n"
+            "2. Check queue status\n"
+            "0. Exit\n"
             "> ");
         long c = read_choice();
         if (c == -1 || c == 0) return;
         switch (c) {
         case 1: cmd_take();  break;
         case 2: cmd_query(); break;
-        default: say("請輸入 0 到 2\n");
+        default: say("Please enter 0 to 2\n");
         }
     }
 }
 
 static void staff_loop(void) {
     for (;;) {
-        say("\n===== 餐廳排隊系統（店員）=====\n"
-            "1. 叫下一位\n"
-            "2. 查詢排隊狀態\n"
-            "3. 查看伺服器統計\n"
-            "0. 離開\n"
+        say("\n===== Restaurant Queue System (Staff) =====\n"
+            "1. Call the next guest\n"
+            "2. Check queue status\n"
+            "3. View server statistics\n"
+            "0. Exit\n"
             "> ");
         long c = read_choice();
         if (c == -1 || c == 0) return;
@@ -322,7 +323,7 @@ static void staff_loop(void) {
         case 1: cmd_call();  break;
         case 2: cmd_query(); break;
         case 3: cmd_stats(); break;
-        default: say("請輸入 0 到 3\n");
+        default: say("Please enter 0 to 3\n");
         }
     }
 }
@@ -330,9 +331,9 @@ static void staff_loop(void) {
 /* ---------- main ---------- */
 
 static void usage(const char *prog) {
-    fprintf(stderr, "用法：%s <host> <port> [customer|staff]\n"
-                    "例：  %s 127.0.0.1 9000\n"
-                    "      %s 127.0.0.1 9000 staff\n", prog, prog, prog);
+    fprintf(stderr, "Usage: %s <host> <port> [customer|staff]\n"
+                    "Example: %s 127.0.0.1 9000\n"
+                    "         %s 127.0.0.1 9000 staff\n", prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -340,7 +341,7 @@ int main(int argc, char **argv) {
     char *end;
     long port = strtol(argv[2], &end, 10);
     if (*end != '\0' || port < 1 || port > 65535) {
-        fprintf(stderr, "port 必須是 1 到 65535 的整數\n");
+        fprintf(stderr, "Port must be an integer from 1 to 65535\n");
         return 1;
     }
     g_host = argv[1];
@@ -350,7 +351,7 @@ int main(int argc, char **argv) {
     if (argc == 4) {
         role = parse_role(argv[3]);
         if (role == ROLE_NONE) {
-            fprintf(stderr, "身分必須是 customer 或 staff\n");
+            fprintf(stderr, "Role must be customer or staff\n");
             usage(argv[0]);
             return 1;
         }
@@ -358,13 +359,13 @@ int main(int argc, char **argv) {
 
     signal(SIGPIPE, SIG_IGN);   /* Server 先關閉連線時，寫入不會讓程式被終止 */
 
-    say("連線目標：%s:%s\n", g_host, g_port);
+    say("Server: %s:%s\n", g_host, g_port);
     if (role == ROLE_NONE) role = ask_role();
 
     if (role == ROLE_CUSTOMER) customer_loop();
     else if (role == ROLE_STAFF) staff_loop();
 
     stop_watcher();
-    say("再見！\n");
+    say("Goodbye!\n");
     return 0;
 }
