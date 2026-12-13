@@ -1,10 +1,15 @@
 /*
  * client/client.c —— 餐廳排隊系統 正常 Client（D 負責）
  *
- * 啟動時選擇身分，只顯示該身分可用的功能：
- *   顧客：1 取號（OP_TAKE）、2 查詢排隊狀態（OP_QUERY）
+ * 啟動時先送一次 OP_QUERY 確認 Server 可連線，連不上就提示並結束。
+ * 接著選擇身分，只顯示該身分可用的功能（輸入字母，不分大小寫）：
+ *   顧客：E 取號（OP_TAKE）、R 更新排隊狀態（OP_QUERY）、Q 離開
  *         取號後啟動背景 thread，每 3 秒用獨立連線查詢一次，狀態有變化時通知。
- *   店員：1 叫下一位（OP_CALL）、2 查詢排隊狀態（OP_QUERY）、3 伺服器統計（OP_STATS）
+ *   店員：E 叫下一位（OP_CALL）、R 更新排隊狀態（OP_QUERY）、
+ *         S 伺服器統計（OP_STATS）、Q 離開
+ *
+ * 個人取號模式：一個顧客端代表一位顧客，同時只能持有一張等待中的號碼，
+ *   輪到之後才能再取號。多位顧客由多個顧客端或 stress_test 模擬。
  *
  * 注意：身分只是介面上的分流。依 SPEC，CALL_NEXT 不實作身分驗證，
  *       Server 不會檢查送出請求的是顧客還是店員。
@@ -187,7 +192,7 @@ static void start_watcher(void) {
     atomic_store(&g_watcher_running, true);
     if (pthread_create(&g_watcher, NULL, watcher_main, NULL) != 0) {
         atomic_store(&g_watcher_running, false);
-        say("Unable to start the background query thread; use option 2 for manual queries\n");
+        say("Unable to start the background query thread; press R to refresh manually\n");
         return;
     }
     g_watcher_started = true;
@@ -214,7 +219,21 @@ static bool request_ok(int rc, const QueueReply *r) {
 
 static void cmd_take(void) {
     QueueReply r;
-    int rc = do_request(OP_TAKE, &r);
+    int rc;
+
+    /* 個人取號模式：已有號碼且還沒輪到，就不能再取 */
+    uint32_t my = atomic_load(&g_ticket_no);
+    if (my != 0) {
+        rc = do_request(OP_QUERY, &r);
+        if (!request_ok(rc, &r)) return;
+        if (r.current < my) {
+            say("You already have ticket #%u (%u guests ahead). "
+                "Please wait until it is called.\n", my, my - r.current - 1);
+            return;
+        }
+    }
+
+    rc = do_request(OP_TAKE, &r);
     if (!request_ok(rc, &r)) return;
 
     uint32_t ahead = (r.ticket > r.current) ? r.ticket - r.current - 1 : 0;
@@ -266,45 +285,50 @@ static role_t parse_role(const char *s) {
     return ROLE_NONE;
 }
 
-/* 讀一行並轉成整數；EOF 回傳 -1，不是數字回傳 -2 */
-static long read_choice(void) {
+#define KEY_EOF   (-1)   /* 輸入結束（Ctrl+D） */
+#define KEY_EMPTY 0      /* 只按 Enter */
+
+/* 讀一行，回傳第一個非空白字元（轉大寫）；EOF 回傳 KEY_EOF，空行回傳 KEY_EMPTY */
+static int read_key(void) {
     char line[64];
-    if (fgets(line, sizeof line, stdin) == NULL) return -1;
-    char *end;
-    long v = strtol(line, &end, 10);
-    if (end == line) return -2;
-    return v;
+    if (fgets(line, sizeof line, stdin) == NULL) return KEY_EOF;
+    for (char *p = line; *p != '\0'; p++) {
+        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') continue;
+        return (*p >= 'a' && *p <= 'z') ? *p - 'a' + 'A' : *p;
+    }
+    return KEY_EMPTY;
 }
 
 /* 沒有在命令列指定身分時，啟動後詢問 */
 static role_t ask_role(void) {
     for (;;) {
         say("\nPlease select a role:\n"
-            "1. Customer\n"
-            "2. Staff\n"
-            "0. Exit\n"
+            "[C] Customer\n"
+            "[S] Staff\n"
+            "[Q] Quit\n"
             "> ");
-        long c = read_choice();
-        if (c == -1 || c == 0) return ROLE_NONE;
-        if (c == 1) return ROLE_CUSTOMER;
-        if (c == 2) return ROLE_STAFF;
-        say("Please enter 0 to 2\n");
+        int k = read_key();
+        if (k == KEY_EOF || k == 'Q') return ROLE_NONE;
+        if (k == 'C') return ROLE_CUSTOMER;
+        if (k == 'S') return ROLE_STAFF;
+        if (k != KEY_EMPTY) say("Please enter C, S or Q\n");
     }
 }
 
 static void customer_loop(void) {
     for (;;) {
         say("\n===== Restaurant Queue System (Customer) =====\n"
-            "1. Take a number\n"
-            "2. Check queue status\n"
-            "0. Exit\n"
+            "[E] Take a number\n"
+            "[R] Refresh queue status\n"
+            "[Q] Quit\n"
             "> ");
-        long c = read_choice();
-        if (c == -1 || c == 0) return;
-        switch (c) {
-        case 1: cmd_take();  break;
-        case 2: cmd_query(); break;
-        default: say("Please enter 0 to 2\n");
+        int k = read_key();
+        if (k == KEY_EOF || k == 'Q') return;
+        switch (k) {
+        case 'E': cmd_take();  break;
+        case 'R': cmd_query(); break;
+        case KEY_EMPTY: break;
+        default: say("Please enter E, R or Q\n");
         }
     }
 }
@@ -312,20 +336,40 @@ static void customer_loop(void) {
 static void staff_loop(void) {
     for (;;) {
         say("\n===== Restaurant Queue System (Staff) =====\n"
-            "1. Call the next guest\n"
-            "2. Check queue status\n"
-            "3. View server statistics\n"
-            "0. Exit\n"
+            "[E] Call the next guest\n"
+            "[R] Refresh queue status\n"
+            "[S] View server statistics\n"
+            "[Q] Quit\n"
             "> ");
-        long c = read_choice();
-        if (c == -1 || c == 0) return;
-        switch (c) {
-        case 1: cmd_call();  break;
-        case 2: cmd_query(); break;
-        case 3: cmd_stats(); break;
-        default: say("Please enter 0 to 3\n");
+        int k = read_key();
+        if (k == KEY_EOF || k == 'Q') return;
+        switch (k) {
+        case 'E': cmd_call();  break;
+        case 'R': cmd_query(); break;
+        case 'S': cmd_stats(); break;
+        case KEY_EMPTY: break;
+        default: say("Please enter E, R, S or Q\n");
         }
     }
+}
+
+/* 啟動時確認 Server 可連線；成功時順便顯示目前狀態 */
+static bool check_server(void) {
+    QueueReply r;
+    int rc = do_request(OP_QUERY, &r);
+    if (rc == RC_CONNECT_FAIL) {
+        say("Cannot connect to %s:%s. Please make sure the server is running.\n",
+            g_host, g_port);
+        return false;
+    }
+    if (rc != 0 || r.status != ST_OK) {
+        request_ok(rc, &r);
+        say("The server did not respond correctly. Please check the server.\n");
+        return false;
+    }
+    say("Connected to %s:%s (current number #%u, waiting %u)\n",
+        g_host, g_port, r.current, r.waiting);
+    return true;
 }
 
 /* ---------- main ---------- */
@@ -359,7 +403,7 @@ int main(int argc, char **argv) {
 
     signal(SIGPIPE, SIG_IGN);   /* Server 先關閉連線時，寫入不會讓程式被終止 */
 
-    say("Server: %s:%s\n", g_host, g_port);
+    if (!check_server()) return 1;
     if (role == ROLE_NONE) role = ask_role();
 
     if (role == ROLE_CUSTOMER) customer_loop();
