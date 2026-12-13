@@ -1,9 +1,11 @@
 #include "worker.h"
 #include "queue.h"
+#include "server_log.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,9 +14,10 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
-enum { DEFAULT_PORT = 9000, SOCKET_TIMEOUT_SECONDS = 5 };
+enum { DEFAULT_PORT = 9000, SOCKET_TIMEOUT_SECONDS = 5, STATUS_INTERVAL_SECONDS = 2 };
 
 static const char listen_address[] = "127.0.0.1";
 static volatile sig_atomic_t shutdown_requested;
@@ -156,6 +159,35 @@ static void serve_client(int client_fd, int listener, const sigset_t *wait_mask)
 }
 
 /*
+ * 用途：讀取排隊快照並印出 Server 狀態。讀取快照不增加請求數。
+ * phase：狀態標籤，例如「啟動」或「結束」。
+ * last_total：上次顯示的累計請求數。若未變化則略過，傳入 NULL 則每次顯示。
+ * 回傳值：無。
+ */
+static void print_queue_status(const char *phase, uint64_t *last_total)
+{
+    queue_stats_t stats;
+    queue_status_t status;
+    int result = queue_get_stats(&stats, &status);
+    if (result != QUEUE_OK) {
+        if (last_total == NULL)
+            fprintf(stderr, "[%s] 無法讀取排隊狀態：%s\n", phase, queue_strerror(result));
+        return;
+    }
+    if (last_total != NULL) {
+        if (*last_total == stats.total_requests) return;
+        *last_total = stats.total_requests;
+    }
+
+    /* queue_get_stats 已釋放鎖，終端機輸出不佔用 Queue 的臨界區。 */
+    char number[sizeof("#4294967295")];
+    snprintf(number, sizeof number, "#%02" PRIu32, status.current_called);
+    server_log("[%s] 目前叫號：%s | 等待：%" PRIu32 " 位 | 累計請求：%" PRIu64,
+               phase, status.current_called == 0 ? "尚未叫號" : number,
+               status.waiting_count, stats.total_requests);
+}
+
+/*
  * 用途：接受連線並為每條連線 fork 一個 child，直到收到關閉訊號。
  * listener：master 的非阻塞監聽 socket。
  * wait_mask：pselect 等待時使用的訊號遮罩。
@@ -163,16 +195,27 @@ static void serve_client(int client_fd, int listener, const sigset_t *wait_mask)
  */
 static int accept_clients(int listener, const sigset_t *wait_mask)
 {
+    uint64_t last_total = 0;
+    time_t next_status_check = 0;
+    const struct timespec status_timeout = {.tv_sec = STATUS_INTERVAL_SECONDS};
     while (!shutdown_requested) {
         if (reap_children(WNOHANG) == -1) {
             return -1;
+        }
+
+        /* 有連線時仍定期檢查。閒置時由 pselect 逾時喚醒，避免漏掉尾端更新。 */
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= next_status_check) {
+            print_queue_status("排隊", &last_total);
+            next_status_check = now.tv_sec + STATUS_INTERVAL_SECONDS;
         }
 
         fd_set readable;
         FD_ZERO(&readable);
         FD_SET(listener, &readable);
         /* 原子地解除訊號阻擋並等待，避免檢查旗標後漏掉喚醒。 */
-        if (pselect(listener + 1, &readable, NULL, NULL, NULL, wait_mask) == -1) {
+        int ready = pselect(listener + 1, &readable, NULL, NULL, &status_timeout, wait_mask);
+        if (ready == -1) {
             if (errno == EINTR) {
                 continue;
             }
@@ -181,6 +224,7 @@ static int accept_clients(int listener, const sigset_t *wait_mask)
         if (shutdown_requested) {
             break;
         }
+        if (ready == 0) continue;
 
         int client_fd = accept(listener, NULL, NULL);
         if (client_fd == -1) {
@@ -247,25 +291,28 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    printf("Listening on %s:%lu\n", listen_address, port);
-    fflush(stdout);
+    server_log("Listening on %s:%lu", listen_address, port);
+    print_queue_status("啟動", NULL);
     int exit_status = EXIT_SUCCESS;
     if (accept_clients(listener, &wait_mask) == -1) {
         perror("serve connections");
         exit_status = EXIT_FAILURE;
     }
     close(listener);
+    server_log("[關閉] 已停止接受新連線，等待 Worker 結束");
 
     /* child 可能還在處理請求，全部退出後才能銷毀共用 mutex。 */
     if (reap_children(0) == -1) {
         perror("wait for workers");
         return EXIT_FAILURE;
     }
+    print_queue_status("結束", NULL);
     queue_result = queue_shm_destroy();
     if (queue_result != QUEUE_OK) {
         fprintf(stderr, "Failed to release shared queue state: %s\n",
                 queue_strerror(queue_result));
         return EXIT_FAILURE;
     }
+    server_log("[關閉] 共享排隊狀態已釋放");
     return exit_status;
 }

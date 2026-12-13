@@ -20,7 +20,7 @@ PROJECT_CFLAGS = -std=c11 -Wall -Wextra -pthread
 # 各模組的物件檔放在 build/ 下，目錄結構對應原始碼。
 COMMON_OBJECTS = build/common/protocol.o build/common/crc32.o build/common/socket_utils.o
 QUEUE_OBJECTS = build/queue/queue.o
-SERVER_OBJECTS = build/server/server.o build/server/worker.o
+SERVER_OBJECTS = build/server/server.o build/server/worker.o build/server/server_log.o
 CLIENT_OBJECTS = build/client/client.o
 STRESS_OBJECTS = build/tests/test_stress.o
 OBJECTS = $(COMMON_OBJECTS) $(QUEUE_OBJECTS) $(SERVER_OBJECTS) $(CLIENT_OBJECTS) $(STRESS_OBJECTS) build/tests/test_protocol.o
