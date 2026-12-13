@@ -5,7 +5,7 @@
 ## 1. 系統範圍
 使用 C11、GCC、Ubuntu/WSL、VS Code、Makefile、GitHub。TCP 預設 127.0.0.1:9000（可調整），禁止 HTTP/WebSocket。不做 GUI、資料庫、付款、取消排隊。每次啟動從 1 號重新發號。
 
-Client 使用 pthread；正常模式可在操作選單之外，以背景 thread 定期查詢狀態（獨立 TCP socket）；壓測模式建立至少 100 條連線，同步發送取號請求。Server 採 master accept + fork，每個 child 處理一條連線上的一個請求後關閉；master 回收 child。Shared Memory 在 fork 前建立，所有 child 共用排隊狀態與 process-shared mutex。
+Client 使用 pthread；正常模式可在操作選單之外，以背景 thread 定期查詢狀態（獨立 TCP socket）；壓測模式建立至少 100 條連線，同步發送取號請求。Server 採 master accept + fork，每個 child 處理一條連線上的一個請求後關閉；master 回收 child。Shared Memory（POSIX shm_open + mmap）在 fork 前建立，所有 child 共用排隊狀態與 process-shared mutex。
 
 ## 2. 統一封包（不可自行更改）
 TCP binary protocol，所有整數 unsigned、big-endian；逐欄序列化，不直接傳 C struct。Header 固定 10 bytes：body_len (uint32, 4 bytes) + opcode (uint16, 2 bytes) + crc32 (uint32, 4 bytes)。CRC-32/ISO-HDLC（IEEE，測試字串 123456789 = 0xCBF43926），計算範圍為線上格式的前 6 bytes + Body，不含 CRC 欄位。CRC 僅偵測錯誤，非加密或防惡意竄改。
@@ -38,13 +38,18 @@ int send_reply(int fd, uint16_t opcode, const QueueReply *reply);
 int recv_reply(int fd, uint16_t *opcode, QueueReply *reply);
 // send/recv: 0 success, -1 I/O or truncated, -2 bad CRC,
 // -3 invalid safe length, -4 oversized length (close immediately).
-// queue/queue.h (includes protocol.h)
-typedef struct QueueState QueueState;
-QueueState *queue_init(void); // master before fork; NULL on failure
-int queue_execute(QueueState *state, uint16_t opcode, QueueReply *reply);
-void queue_destroy(QueueState *state); // master after all children exit
+// queue/queue.h（不引用 protocol.h，完整說明見 docs/spec_c.md）
+int queue_shm_create(void);   // master 在第一次 fork 前呼叫；QUEUE_OK 為成功
+int queue_shm_destroy(void);  // master 在所有 child 結束後呼叫
+typedef enum {
+    QUEUE_REQUEST_UNKNOWN, QUEUE_REQUEST_TAKE, QUEUE_REQUEST_QUERY,
+    QUEUE_REQUEST_CALL, QUEUE_REQUEST_STATS
+} queue_request_kind_t;
+typedef struct { uint32_t ticket, current, waiting, total_requests; } queue_request_result_t;
+int queue_process_request(int worker_id, queue_request_kind_t kind,
+                          queue_request_result_t *out);
 ```
-queue_execute 回傳 0 表示已填妥業務回應（含 EMPTY/BAD_OPCODE），-1 表示內部錯誤。初始 next_ticket=1、current=0、waiting=0、total_requests=0。每個通過封包驗證且進入 queue_execute 的請求計數一次（含查詢與業務錯誤）。同一把跨程序 mutex 保護計數、取號、叫號與回應快照；無人等待時 CALL_NEXT 不改 current。計數達 uint32 上限時拒絕會溢位的操作。master 使用 mmap MAP_SHARED（匿名共享記憶體）與 PTHREAD_PROCESS_SHARED；正常關閉先停止 accept、通知/等待 child 結束，再 destroy mutex/munmap。避免 SIGPIPE 終止程序。
+Worker 將 opcode 轉為 queue_request_kind_t 後呼叫 queue_process_request，再把結果轉成 QueueReply：QUEUE_OK→OK、QUEUE_ERR_EMPTY→EMPTY、QUEUE_ERR_INVALID（未知指令）→BAD_OPCODE，其餘錯誤→INTERNAL_ERROR。worker_id 只用於分欄統計，由 Worker 以 getpid() % QUEUE_MAX_WORKERS 取得。初始 next_ticket=1、current=0、waiting=0、total_requests=0。每個通過封包驗證且進入 queue_process_request 的請求計數一次（含查詢、統計與業務錯誤）。同一把跨程序 mutex 保護計數、取號、叫號與回應快照；無人等待時 CALL_NEXT 不改 current。計數達 uint32 上限時回傳 QUEUE_ERR_LIMIT，拒絕會溢位的操作。master 使用 POSIX 共享記憶體（shm_open + ftruncate + mmap MAP_SHARED，物件為 /dev/shm/restaurant_queue），mutex 設為 PTHREAD_PROCESS_SHARED 與 PTHREAD_MUTEX_ROBUST；正常關閉先停止 accept、等待 child 全部結束，再呼叫 queue_shm_destroy（destroy mutex、munmap、shm_unlink）。避免 SIGPIPE 終止程序。
 
 ## 4. GitHub 與執行方式
 main 保留可編譯版本；各人使用 feature/protocol、feature/server、feature/queue、feature/client 分支，透過 Pull Request 合併。先同步 header，修改介面須全組同意。Makefile 統一產出 bin/server、bin/client、bin/stress_test、lib/libcommon.a；使用 -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -pthread。預定指令：make；./bin/server 9000；./bin/client 127.0.0.1 9000；./bin/stress_test 127.0.0.1 9000 100。不要提交帳密、Token、編譯產物。

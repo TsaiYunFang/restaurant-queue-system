@@ -25,9 +25,8 @@
  Client Thread A/B/C ──TCP/自訂協定──▶ Worker 1..N（B）
                                         │ 解析封包（A 的函式庫）
                                         ▼
-                               queue_take_ticket()
-                               queue_query()          ◀── 本模組 API
-                               queue_call_next()
+                               queue_process_request() ◀── 本模組 API
+                               （內部執行取號／查詢／叫號／統計）
                                         │
                                         ▼
                      ┌──── POSIX Shared Memory "/restaurant_queue" ────┐
@@ -139,6 +138,7 @@ typedef enum {
     QUEUE_ERR_NOT_INIT  = -4,  /* 尚未 create/attach，或 magic 不符 */
     QUEUE_ERR_SYS       = -5,  /* 系統呼叫失敗（shm_open、mmap…），細節看 errno */
     QUEUE_ERR_LOCK      = -6,  /* mutex 已不可復原（ENOTRECOVERABLE） */
+    QUEUE_ERR_LIMIT     = -7,  /* 號碼或網路回應的請求計數已達 uint32 上限 */
 } queue_err_t;
 
 const char *queue_strerror(int err);
@@ -155,7 +155,9 @@ const char *queue_strerror(int err);
 
 ### 4.3 業務操作
 
-所有業務函式的 `worker_id` 範圍是 `[0, QUEUE_MAX_WORKERS)`，用於統計。**worker_id 由 B 在 fork 時指定**（例如第 i 個 Worker 就傳 i）。
+所有業務函式的 `worker_id` 範圍是 `[0, QUEUE_MAX_WORKERS)`，只用於分欄統計。Server 採「每條連線 fork 一個 child」，沒有固定編號的 Worker，因此 **worker_id 由 Worker 以 `getpid() % QUEUE_MAX_WORKERS` 取得**。不同行程可能落在同一欄位，這不影響正確性，也不限制同時連線數。
+
+Server 實際只呼叫 **(5) `queue_process_request`**。(1)～(4) 是個別操作的 API，供測試程式、監看工具及模組內部使用。
 
 #### (1) 取號 `queue_take_ticket`
 
@@ -229,16 +231,49 @@ int queue_call_next(int worker_id, queue_call_result_t *out);
 int queue_get_stats(queue_stats_t *out, queue_status_t *status /* 可為 NULL */);
 ```
 
-在 lock 內把 `stats`（和目前的排隊狀態）整份複製出來，確保是一致的快照。不計入 `total_requests`。B 可以在關閉時印出統計，A 也可以把它定義成一個「查統計」的 OpCode。
+在 lock 內把 `stats`（和目前的排隊狀態）整份複製出來，確保是一致的快照。**此函式本身**不計入 `total_requests`，供監看工具及測試使用。網路上的 `OP_STATS` 改走 (5) `queue_process_request`，**會**計入一次。
 
-### 4.4 與自訂協定的對應（建議，最終由 A 定義）
+#### (5) Server 入口 `queue_process_request`
 
-| Client 動作 | 建議 OpCode | 呼叫的 API | 回應需要的欄位 |
-|-------------|-------------|------------|----------------|
-| Thread A 客人取號 | `OP_TAKE` | `queue_take_ticket` | ticket_no、waiting_ahead／錯誤碼 |
-| Thread B 狀態查詢 | `OP_QUERY` | `queue_query` | current_called、waiting_count、state、ahead |
-| Thread C 餐廳叫號 | `OP_CALL` | `queue_call_next` | ticket_no、remaining／錯誤碼 |
-| （選用）查統計 | `OP_STATS` | `queue_get_stats` | stats 結構 |
+```c
+typedef enum {
+    QUEUE_REQUEST_UNKNOWN,   /* 未知 opcode */
+    QUEUE_REQUEST_TAKE,
+    QUEUE_REQUEST_QUERY,
+    QUEUE_REQUEST_CALL,
+    QUEUE_REQUEST_STATS
+} queue_request_kind_t;
+
+typedef struct {
+    uint32_t ticket;          /* TAKE：新號碼；CALL：叫到的號碼；其他填 0 */
+    uint32_t current;         /* 目前叫到幾號 */
+    uint32_t waiting;         /* 目前等待人數 */
+    uint32_t total_requests;  /* 含本次請求在內的累計請求數 */
+} queue_request_result_t;
+
+int queue_process_request(int worker_id, queue_request_kind_t kind,
+                          queue_request_result_t *out);
+```
+
+Worker 收到**已通過 CRC 與長度驗證**的封包後，把 opcode 轉成 `queue_request_kind_t` 再呼叫此函式。流程全部在**同一次持鎖期間**完成，回應欄位因此來自同一份快照：
+
+1. 若 `total_requests` 已達 `UINT32_MAX`，回傳 `QUEUE_ERR_LIMIT`，不做任何修改（網路回應只有 uint32 欄位）。
+2. `total_requests++`、`per_worker[worker_id]++`。**每個請求都會計入一次**，包含 QUERY、STATS、未知指令及空隊列叫號。
+3. 依 `kind` 執行：TAKE 走取號流程，QUERY 讓 `query_count++`，CALL 走叫號流程，STATS 不做其他事，UNKNOWN 回傳 `QUEUE_ERR_INVALID`。
+4. 成功時複製 `ticket`、`current_called`、等待人數、`total_requests` 到 `out`，再解鎖。
+
+因為 STATS 也計入，在剛啟動的 Server 上先送 100 個 TAKE、再送一個 STATS，會得到 `total_requests = 101`。CRC 或長度錯誤的封包不會進入此函式，所以不會改變任何計數。
+
+### 4.4 與自訂協定的對應（A 的 `protocol.h` 已定義）
+
+| Client 動作 | OpCode | `queue_request_kind_t` | 成功時回應的主要欄位 |
+|-------------|--------|------------------------|----------------------|
+| 客人取號 | `OP_TAKE` (1) | `QUEUE_REQUEST_TAKE` | ticket、current、waiting |
+| 狀態查詢 | `OP_QUERY` (2) | `QUEUE_REQUEST_QUERY` | current、waiting |
+| 店員叫號 | `OP_CALL` (3) | `QUEUE_REQUEST_CALL` | ticket、waiting |
+| 查統計 | `OP_STATS` (4) | `QUEUE_REQUEST_STATS` | total_requests |
+
+`worker.c` 將回傳碼轉為協定的 status：`QUEUE_OK` → `ST_OK`、`QUEUE_ERR_EMPTY` → `ST_EMPTY`、`QUEUE_ERR_INVALID` → `ST_BAD_OPCODE`，其餘錯誤（如 `QUEUE_ERR_FULL`、`QUEUE_ERR_LIMIT`）→ `ST_INTERNAL_ERROR`。
 
 ---
 
@@ -290,18 +325,17 @@ static int queue_lock(void) {
 ## 6. 與 B（Server 核心）的整合約定
 
 ```c
-/* master */
-if (queue_shm_create() != QUEUE_OK) { perror("queue_shm_create"); exit(1); }
-for (int i = 0; i < N; i++)
-    if (fork() == 0) worker_main(i);     /* i 即 worker_id；子行程繼承 mmap */
+/* master（server.c）：在第一次 fork 前建立 */
+if (queue_shm_create() != QUEUE_OK) { /* 印出錯誤後結束 */ }
+/* 之後每 accept 一條連線就 fork 一個 child；child 繼承 mmap */
 
-/* worker 收到 OP_TAKE */
-queue_take_result_t r;
-int rc = queue_take_ticket(worker_id, &r);
-/* 解鎖後才組封包回應、寫 log */
+/* worker（worker.c）：封包驗證通過後 */
+int worker_id = (int)((unsigned long)getpid() % QUEUE_MAX_WORKERS);
+queue_request_result_t result;
+int rc = queue_process_request(worker_id, kind, &result);
+/* 函式返回時已解鎖，再轉成 QueueReply 送出回應 */
 
-/* SIGINT 安全關閉：通知 Worker → waitpid 全部 → 印統計 → 釋放 */
-queue_stats_t st; queue_get_stats(&st, NULL);
+/* SIGINT 安全關閉：停止 accept → waitpid 等全部 child 結束 → 釋放 */
 queue_shm_destroy();                      /* shm_unlink，/dev/shm 中的物件消失 */
 ```
 
