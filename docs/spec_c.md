@@ -57,7 +57,7 @@
 ```c
 #define QUEUE_SHM_NAME     "/restaurant_queue"
 #define QUEUE_CAPACITY     4096      /* 環狀佇列容量（同時等待的最大人數） */
-#define QUEUE_MAX_WORKERS  64        /* 統計用：最多幾個 Worker */
+#define QUEUE_MAX_WORKERS  64        /* Worker 統計欄位數 */
 #define QUEUE_MAGIC        0x51554555u  /* "QUEU"，檢查記憶體是否已初始化 */
 ```
 
@@ -73,7 +73,7 @@ typedef struct {
 } queue_ticket_t;
 
 typedef struct {
-    uint64_t total_requests;                 /* 三種操作的總請求數 */
+    uint64_t total_requests;                 /* 累計請求數，包含網路統計與業務錯誤 */
     uint64_t take_count;                     /* 成功取號次數 */
     uint64_t query_count;                    /* 查詢次數 */
     uint64_t call_count;                     /* 成功叫號次數 */
@@ -83,7 +83,7 @@ typedef struct {
     int64_t  total_wait_ns;                  /* 所有已叫號客人的等待時間總和 */
     int64_t  max_wait_ns;                    /* 最長等待時間 */
     int64_t  uptime_ns;                      /* queue_get_stats 時填入：建立至今經過時間 */
-    uint64_t per_worker[QUEUE_MAX_WORKERS];  /* 各 Worker 處理的請求數 */
+    uint64_t per_worker[QUEUE_MAX_WORKERS];  /* Worker 分組後的請求數 */
 } queue_stats_t;
 
 typedef struct {
@@ -121,7 +121,7 @@ typedef struct {
 
 **不變式（Invariant）**：`0 ≤ current_called < next_ticket`，且 `next_ticket - 1 - current_called ≤ QUEUE_CAPACITY`。
 
-> `uint32_t` 號碼約 42 億後才會溢位，專題情境不處理溢位。
+> `next_ticket` 達 `UINT32_MAX` 時，取號會回傳 `QUEUE_ERR_LIMIT`，避免遞增後回到 0。網路請求的累計數達 `UINT32_MAX` 時也會拒絕下一個請求。
 
 ---
 

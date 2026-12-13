@@ -25,7 +25,7 @@ status：0 OK、1 EMPTY（無人等待）、2 BAD_OPCODE、3 BAD_CRC、4 BAD_LEN
 - A（統籌）：common/protocol.h、protocol.c、crc32.c、crc32.h、socket_utils.c、socket_utils.h；規格、libcommon.a、README 與書面報告統整。
 - B：server/server.c、worker.c、worker.h；TCP、fork、child 回收、SIGINT 安全關閉、5 秒 socket 收送逾時、Makefile、整合。
 - C 負責 `queue/queue.h`、`queue/queue.c`，目前排隊邏輯與 Shared Memory／Lock 實作放在同一模組。另負責統整 PPT 與講稿。
-- D 負責 `client/client.c`、`tests/test_stress.c`，以及多執行緒壓測、效能統計、集中測試及截圖。
+- D 負責 `client/client.c`、`tests/test_stress.c`、`tests/fault_test.c`，以及多執行緒壓測、效能統計、集中測試及截圖。
 
 共同介面（A/C 提供 header，B/D 引用）：
 ```c
@@ -52,11 +52,11 @@ int queue_process_request(int worker_id, queue_request_kind_t kind,
 Worker 將 opcode 轉為 queue_request_kind_t 後呼叫 queue_process_request，再把結果轉成 QueueReply：QUEUE_OK→OK、QUEUE_ERR_EMPTY→EMPTY、QUEUE_ERR_INVALID（未知指令）→BAD_OPCODE，其餘錯誤→INTERNAL_ERROR。worker_id 只用於分欄統計，由 Worker 以 getpid() % QUEUE_MAX_WORKERS 取得。初始 next_ticket=1、current=0、waiting=0、total_requests=0。每個通過封包驗證且進入 queue_process_request 的請求計數一次（含查詢、統計與業務錯誤）。同一把跨程序 mutex 保護計數、取號、叫號與回應快照；無人等待時 CALL_NEXT 不改 current。計數達 uint32 上限時回傳 QUEUE_ERR_LIMIT，拒絕會溢位的操作。master 使用 POSIX 共享記憶體（shm_open + ftruncate + mmap MAP_SHARED，物件為 /dev/shm/restaurant_queue），mutex 設為 PTHREAD_PROCESS_SHARED 與 PTHREAD_MUTEX_ROBUST；正常關閉先停止 accept、等待 child 全部結束，再呼叫 queue_shm_destroy（destroy mutex、munmap、shm_unlink）。避免 SIGPIPE 終止程序。
 
 ## 4. GitHub 與執行方式
-main 保留可編譯版本；各人使用 feature/protocol、feature/server、feature/queue、feature/client 分支，透過 Pull Request 合併。先同步 header，修改介面須全組同意。Makefile 統一產出 bin/server、bin/client、bin/stress_test、lib/libcommon.a；使用 -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -pthread。預定指令：make；./bin/server 9000；./bin/client 127.0.0.1 9000；./bin/stress_test 127.0.0.1 9000 100。不要提交帳密、Token、編譯產物。
+`main` 保留可編譯版本。組員在各自分支開發，依團隊約定透過 Pull Request 合併。修改共用介面前先同步 header 並取得全組同意。根目錄執行 `make` 會建置 `bin/server`、`bin/client`、`bin/stress_test`、`bin/fault_test` 和 `lib/libcommon.a`。編譯選項包含 `-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -pthread`。操作方式見 [中文 README](../README_zh.md)。帳密、Token 和編譯產物應留在本機。
 
 ## 5. 驗收與時程
 12/8：共用規格與 header 骨架；12/9–10：各自實作；12/11：首次整合；12/12–13：集中測試、除錯、截圖；12/14–16：報告/PPT/講稿；12/17：演練。
 
 驗收：make 成功；正常取號、查詢、叫號、空隊列；全新 server 上 100 條 TCP 連線先建立再同步送出請求（記錄實際成功連線數），預期 100 個唯一號碼、waiting=100；GET_STATS 應為 101（僅上述請求時）。測試 CRC 錯誤、截斷、逾時、斷線後仍可服務；SIGINT 後 child 全數退出且共享資源釋放。加分：成功/失敗數、平均及 P95 latency、每秒完成請求數（標明計時範圍）。每位組員提供自己的測試截圖與技術說明；D 集中壓測，C 統整 PPT/講稿，A 統整書面報告。README 記載真實分工、建置及操作方式。
 
-本文件是待團隊確認的開發契約，不是已實作成果；port、封包格式、介面、逾時及正常模式背景查詢為本版設計決策，尚未編譯驗證。若老師另要求 Server 內部 multi-thread，須再確認並調整架構。
+2026/12/14 在 Ubuntu 驗證 `main`（`17dd975`）。完整建置可在 `-Werror` 下通過。協定與 Queue 單元測試、顧客取號與店員叫號、背景通知、100 條同步連線壓測、異常測試及 `SIGINT` 後共享記憶體釋放均已通過。全新 Server 的壓測取得 1–100 號，沒有重複，`GET_STATS` 為 101，等待人數為 100。

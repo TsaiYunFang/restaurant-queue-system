@@ -18,28 +18,29 @@ A network systems course project written in C11. The system lets customers take 
 
 ## Build and run
 
-Run these commands from the repository root on Ubuntu or Ubuntu on WSL with GCC and Make. The Server and Queue are connected. Building the TCP executables with `make` requires the shared protocol sources in `common/`, which are still pending. The Queue tests can run independently.
+Run these commands from the repository root on Ubuntu or Ubuntu on WSL with GCC and Make. `make` builds the server, client, stress test, and fault test.
 
 ### 1. Build and start the Server
 
-Once the protocol sources are available, run this in Terminal 1.
+Run this in Terminal 1.
 
 ```sh
 make
 ./bin/server 9000
 ```
 
-Keep this terminal open. The Server is ready when it prints `Listening on 127.0.0.1:9000`. Press `Ctrl+C` here to stop it and release the shared queue state.
+The Server is ready when it prints `Listening on 127.0.0.1:9000`. Run one Server at a time on the same machine because it uses a fixed shared memory name. Press `Ctrl+C` to stop it and release that memory.
 
 ### 2. Run the Client
 
-Open Terminal 2 in the same Ubuntu or WSL environment and run this from the repository root.
+Open Terminal 2 in the same Ubuntu or WSL environment. To try both roles at once, open a separate terminal for each.
 
 ```sh
-./bin/client 127.0.0.1 9000
+./bin/client 127.0.0.1 9000 customer
+./bin/client 127.0.0.1 9000 staff
 ```
 
-The menu accepts `1` to take a number, `2` to check the queue, `3` to call the next number, `4` to show request statistics, and `0` to exit. To try the full flow, enter `1`, `2`, `3`, `4`, then `0`, pressing Enter after each choice.
+Omit `customer` or `staff` to choose a role with `C` or `S`. In either role, `E` takes a number or calls the next guest, `R` refreshes the queue, and `Q` quits. Staff can press `S` to view statistics. Press Enter after each choice. After getting a ticket, the customer receives automatic queue updates.
 
 ### 3. Run the stress test
 
@@ -51,11 +52,13 @@ Start a fresh Server in Terminal 1, then run this in Terminal 2 before sending a
 
 Expect `RESULT: PASS`, tickets `1..100`, `STATS total_req` of `101`, and `QUERY waiting` of `100`. Append `result.csv` to the command to save the per-request results.
 
-### Queue tests and monitor
+### Protocol tests, Queue tests, and monitor
 
-The first two commands build and run the Queue tests directly. To use the monitor, keep the Server running in another terminal. Omit `-1` to refresh once per second.
+The protocol and Queue tests run independently. Run `fault_test` against a running Server. It sends test requests and takes a ticket, so restart the Server before running the stress test. The monitor also needs a running Server. Omit `-1` to refresh once per second.
 
 ```sh
+make common-test
+./bin/fault_test 127.0.0.1 9000
 make -f queue/queue.mk queue-test
 make -f queue/queue.mk queue-test-nolock
 make -f queue/queue.mk build/queue_monitor
