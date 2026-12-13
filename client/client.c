@@ -1,17 +1,19 @@
 /*
  * client/client.c —— 餐廳排隊系統 正常 Client（D 負責）
  *
- * 功能：
- *   1. 取號（OP_TAKE）
- *   2. 查詢排隊狀態（OP_QUERY）
- *   3. 叫下一位，模擬店員（OP_CALL）
- *   4. 查看伺服器統計（OP_STATS）
- *   取號後啟動背景 thread，每 3 秒用獨立連線查詢一次，狀態有變化時通知。
+ * 啟動時選擇身分，只顯示該身分可用的功能：
+ *   顧客：1 取號（OP_TAKE）、2 查詢排隊狀態（OP_QUERY）
+ *         取號後啟動背景 thread，每 3 秒用獨立連線查詢一次，狀態有變化時通知。
+ *   店員：1 叫下一位（OP_CALL）、2 查詢排隊狀態（OP_QUERY）、3 伺服器統計（OP_STATS）
+ *
+ * 注意：身分只是介面上的分流。依 SPEC，CALL_NEXT 不實作身分驗證，
+ *       Server 不會檢查送出請求的是顧客還是店員。
  *
  * 依 SPEC：Server 每條連線只處理一個請求，所以每次操作都重新連線。
  *
- * 用法：./bin/client <host> <port>
- *   例：./bin/client 127.0.0.1 9000
+ * 用法：./bin/client <host> <port> [customer|staff]
+ *   例：./bin/client 127.0.0.1 9000          （啟動後詢問身分）
+ *       ./bin/client 127.0.0.1 9000 staff    （直接進入店員模式）
  */
 #include "protocol.h"
 
@@ -253,23 +255,88 @@ static void cmd_stats(void) {
         r.total_requests, r.current, r.waiting);
 }
 
+/* ---------- 身分與選單 ---------- */
+
+typedef enum { ROLE_NONE = 0, ROLE_CUSTOMER, ROLE_STAFF } role_t;
+
+static role_t parse_role(const char *s) {
+    if (strcmp(s, "customer") == 0) return ROLE_CUSTOMER;
+    if (strcmp(s, "staff") == 0)    return ROLE_STAFF;
+    return ROLE_NONE;
+}
+
+/* 讀一行並轉成整數；EOF 回傳 -1，不是數字回傳 -2 */
+static long read_choice(void) {
+    char line[64];
+    if (fgets(line, sizeof line, stdin) == NULL) return -1;
+    char *end;
+    long v = strtol(line, &end, 10);
+    if (end == line) return -2;
+    return v;
+}
+
+/* 沒有在命令列指定身分時，啟動後詢問 */
+static role_t ask_role(void) {
+    for (;;) {
+        say("\n請選擇身分：\n"
+            "1. 顧客\n"
+            "2. 店員\n"
+            "0. 離開\n"
+            "> ");
+        long c = read_choice();
+        if (c == -1 || c == 0) return ROLE_NONE;
+        if (c == 1) return ROLE_CUSTOMER;
+        if (c == 2) return ROLE_STAFF;
+        say("請輸入 0 到 2\n");
+    }
+}
+
+static void customer_loop(void) {
+    for (;;) {
+        say("\n===== 餐廳排隊系統（顧客）=====\n"
+            "1. 取號\n"
+            "2. 查詢排隊狀態\n"
+            "0. 離開\n"
+            "> ");
+        long c = read_choice();
+        if (c == -1 || c == 0) return;
+        switch (c) {
+        case 1: cmd_take();  break;
+        case 2: cmd_query(); break;
+        default: say("請輸入 0 到 2\n");
+        }
+    }
+}
+
+static void staff_loop(void) {
+    for (;;) {
+        say("\n===== 餐廳排隊系統（店員）=====\n"
+            "1. 叫下一位\n"
+            "2. 查詢排隊狀態\n"
+            "3. 查看伺服器統計\n"
+            "0. 離開\n"
+            "> ");
+        long c = read_choice();
+        if (c == -1 || c == 0) return;
+        switch (c) {
+        case 1: cmd_call();  break;
+        case 2: cmd_query(); break;
+        case 3: cmd_stats(); break;
+        default: say("請輸入 0 到 3\n");
+        }
+    }
+}
+
 /* ---------- main ---------- */
 
-static void print_menu(void) {
-    say("\n===== 餐廳排隊系統 =====\n"
-        "1. 取號\n"
-        "2. 查詢排隊狀態\n"
-        "3. 叫下一位（店員）\n"
-        "4. 查看伺服器統計\n"
-        "0. 離開\n"
-        "> ");
+static void usage(const char *prog) {
+    fprintf(stderr, "用法：%s <host> <port> [customer|staff]\n"
+                    "例：  %s 127.0.0.1 9000\n"
+                    "      %s 127.0.0.1 9000 staff\n", prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "用法：%s <host> <port>\n例：  %s 127.0.0.1 9000\n", argv[0], argv[0]);
-        return 1;
-    }
+    if (argc != 3 && argc != 4) { usage(argv[0]); return 1; }
     char *end;
     long port = strtol(argv[2], &end, 10);
     if (*end != '\0' || port < 1 || port > 65535) {
@@ -279,28 +346,25 @@ int main(int argc, char **argv) {
     g_host = argv[1];
     g_port = argv[2];
 
+    role_t role = ROLE_NONE;
+    if (argc == 4) {
+        role = parse_role(argv[3]);
+        if (role == ROLE_NONE) {
+            fprintf(stderr, "身分必須是 customer 或 staff\n");
+            usage(argv[0]);
+            return 1;
+        }
+    }
+
     signal(SIGPIPE, SIG_IGN);   /* Server 先關閉連線時，寫入不會讓程式被終止 */
 
     say("連線目標：%s:%s\n", g_host, g_port);
-    char line[64];
-    for (;;) {
-        print_menu();
-        if (fgets(line, sizeof line, stdin) == NULL) break;   /* EOF（Ctrl+D） */
+    if (role == ROLE_NONE) role = ask_role();
 
-        long choice = strtol(line, &end, 10);
-        if (end == line) { say("請輸入 0 到 4\n"); continue; }
+    if (role == ROLE_CUSTOMER) customer_loop();
+    else if (role == ROLE_STAFF) staff_loop();
 
-        switch (choice) {
-        case 1: cmd_take();  break;
-        case 2: cmd_query(); break;
-        case 3: cmd_call();  break;
-        case 4: cmd_stats(); break;
-        case 0: goto out;
-        default: say("請輸入 0 到 4\n");
-        }
-    }
-out:
     stop_watcher();
-    say("Goodbye！\n");
+    say("再見！\n");
     return 0;
 }
