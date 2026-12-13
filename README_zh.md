@@ -16,28 +16,38 @@
 
 ## 建置與執行
 
-請在 Ubuntu 或 WSL 上的 Ubuntu 使用 GCC 和 Make，並從專案根目錄執行指令。Server 已接上 Queue。完整 `make` 仍需等 `common/` 的共用協定程式合入，目前可以單獨執行 Queue 測試。
+請在 Ubuntu 或 WSL 上的 Ubuntu 使用 GCC 和 Make，並從專案根目錄執行指令。`make` 會建置 Server、Client、壓測程式和異常測試工具。
 
 ### 1. 建置並啟動 Server
 
-共用協定合入後，在第一個終端機執行以下指令。
+在第一個終端機執行以下指令。
 
 ```sh
 make
 ./bin/server 9000
 ```
 
-看到 `Listening on 127.0.0.1:9000` 就表示 Server 已開始監聽。保持這個終端機開啟，結束時按 `Ctrl+C`，Server 會停止接線並釋放共享排隊狀態。
+看到 `Listening on 127.0.0.1:9000` 就表示 Server 已開始監聽。共享記憶體使用固定名稱，同一台機器一次請只啟動一個 Server。結束時按 `Ctrl+C` 關閉並釋放共享記憶體。
 
 ### 2. 啟動 Client
 
-在同一個 Ubuntu／WSL 環境另開終端機，從專案根目錄執行。
+在同一個 Ubuntu／WSL 環境另開終端機。要同時試顧客和店員，在兩個終端機分開執行。
 
 ```sh
-./bin/client 127.0.0.1 9000
+./bin/client 127.0.0.1 9000 customer
+./bin/client 127.0.0.1 9000 staff
 ```
 
-選單的 `1` 是取號、`2` 是查詢、`3` 是叫下一號、`4` 是查看統計、`0` 是離開。可依序輸入 `1`、`2`、`3`、`4`、`0`，每次按 Enter，試跑一遍基本流程。
+省略 `customer` 或 `staff` 時，先按 `C` 選擇顧客，或按 `S` 選擇店員。每次輸入後按 Enter 確認。
+
+| 按鍵 | 顧客 | 店員 |
+| --- | --- | --- |
+| `E` | 取號 | 叫下一號 |
+| `R` | 查詢排隊狀態 | 查詢排隊狀態 |
+| `S` | — | 查看統計 |
+| `Q` | 離開 | 離開 |
+
+顧客取號後，Client 會自動查詢排隊進度。
 
 ### 3. 執行壓測
 
@@ -49,11 +59,13 @@ make
 
 預期顯示 `RESULT: PASS`、號碼 `1..100`、`STATS total_req` 為 `101`，以及 `QUERY waiting` 為 `100`。在指令最後加上 `result.csv`，可把逐筆結果存成 CSV。
 
-### Queue 測試與監看工具
+### 協定、Queue 測試與監看工具
 
-前兩條指令會各自建置並執行 Queue 測試。執行監看工具時，請讓 Server 在另一個終端機保持運作。`-1` 只顯示一次，省略則每秒更新。
+協定和 Queue 單元測試可單獨執行。`fault_test` 需要先啟動 Server，測試會送出請求並取一張票，跑完請重啟 Server 再做壓測。監看工具也需要 Server 保持運作。`-1` 只顯示一次，省略則每秒更新。
 
 ```sh
+make common-test
+./bin/fault_test 127.0.0.1 9000
 make -f queue/queue.mk queue-test
 make -f queue/queue.mk queue-test-nolock
 make -f queue/queue.mk build/queue_monitor
