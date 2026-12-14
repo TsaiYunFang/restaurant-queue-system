@@ -61,11 +61,11 @@ make
 
 ### 協定、Queue 測試與監看工具
 
-協定和 Queue 單元測試可單獨執行。`fault_test` 需要先啟動 Server，測試會送出請求並取一張票，跑完請重啟 Server 再做壓測。監看工具也需要 Server 保持運作。`-1` 只顯示一次，省略則每秒更新。
+協定和 Queue 單元測試可單獨執行。`test_server_faults` 需要先啟動 Server，測試會送出請求並取一張票，跑完請重啟 Server 再做壓測。監看工具也需要 Server 保持運作。`-1` 只顯示一次，省略則每秒更新。
 
 ```sh
 make common-test
-./bin/fault_test 127.0.0.1 9000
+./bin/test_server_faults 127.0.0.1 9000
 make -f queue/queue.mk queue-test
 make -f queue/queue.mk queue-test-nolock
 make -f queue/queue.mk build/queue_monitor

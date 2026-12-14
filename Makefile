@@ -4,11 +4,11 @@
 #   ./bin/server 9000                       在第一個終端機啟動 Server，按 Ctrl+C 關閉
 #   ./bin/client 127.0.0.1 9000             在第二個終端機啟動 Client
 #   ./bin/stress_test 127.0.0.1 9000 100    對剛啟動的 Server 跑 100 條連線壓測
-#   ./bin/fault_test 127.0.0.1 9000         對執行中的 Server 測試錯誤封包與斷線處理
+#   ./bin/test_server_faults 127.0.0.1 9000         對執行中的 Server 測試錯誤封包與斷線處理
 #   make -f queue/queue.mk queue-test       單獨建置並執行 Queue 測試
 #   make common-test                        建置並執行共用協定測試
 #   make clean                              清除建置產物
-# fault_test 需要先啟動 Server；Queue 測試可單獨執行。
+# test_server_faults 需要先啟動 Server；Queue 測試可單獨執行。
 
 # GCC 編譯、連結程式，ar 將共用物件檔打包成靜態函式庫。
 CC = gcc
@@ -24,23 +24,23 @@ QUEUE_OBJECTS = build/queue/queue.o
 SERVER_OBJECTS = build/server/server.o build/server/worker.o build/server/server_log.o
 CLIENT_OBJECTS = build/client/client.o
 STRESS_OBJECTS = build/tests/test_stress.o
-FAULT_OBJECTS = build/tests/fault_test.o
-OBJECTS = $(COMMON_OBJECTS) $(QUEUE_OBJECTS) $(SERVER_OBJECTS) $(CLIENT_OBJECTS) $(STRESS_OBJECTS) $(FAULT_OBJECTS) build/tests/test_protocol.o
+SERVER_FAULT_OBJECTS = build/tests/test_server_faults.o
+OBJECTS = $(COMMON_OBJECTS) $(QUEUE_OBJECTS) $(SERVER_OBJECTS) $(CLIENT_OBJECTS) $(STRESS_OBJECTS) $(SERVER_FAULT_OBJECTS) build/tests/test_protocol.o
 
 # 預設的 make 會建置執行檔和共用靜態函式庫。all 和 clean 都是操作名稱。
 .PHONY: all clean common-test
-all: bin/server bin/client bin/stress_test bin/fault_test lib/libcommon.a
+all: bin/server bin/client bin/stress_test bin/test_server_faults lib/libcommon.a
 
-# 執行檔共用協定函式庫。Server 和 fault_test 會連結 Queue 與其共享記憶體所用的 librt。
+# 執行檔共用協定函式庫。Server 另外連結 Queue，Server 和異常測試保留 librt 連結選項。
 bin/server: $(SERVER_OBJECTS) $(QUEUE_OBJECTS) lib/libcommon.a
 bin/server: LDLIBS += -lrt
 bin/client: $(CLIENT_OBJECTS) lib/libcommon.a
 bin/stress_test: $(STRESS_OBJECTS) lib/libcommon.a
-bin/fault_test: $(FAULT_OBJECTS) lib/libcommon.a
-bin/fault_test: LDLIBS += -lrt
+bin/test_server_faults: $(SERVER_FAULT_OBJECTS) lib/libcommon.a
+bin/test_server_faults: LDLIBS += -lrt
 
 # $@ 是執行檔路徑，$(@D) 是其目錄，$^ 依序列出物件檔和函式庫。
-bin/server bin/client bin/stress_test bin/fault_test build/test_protocol:
+bin/server bin/client bin/stress_test bin/test_server_faults build/test_protocol:
 	@mkdir -p $(@D)
 	$(CC) $(LDFLAGS) -pthread -o $@ $^ $(LDLIBS)
 
@@ -60,7 +60,7 @@ build/%.o: %.c
 # 移除編譯產物，供完整重建使用。
 clean:
 	$(RM) -r build
-	$(RM) bin/server bin/client bin/stress_test bin/fault_test lib/libcommon.a
+	$(RM) bin/server bin/client bin/stress_test bin/test_server_faults lib/libcommon.a
 
 # 讀取現有相依檔，header 變更時重新編譯受影響的物件檔。第一次建置可略過尚未產生的 .d。
 -include $(OBJECTS:.o=.d)
