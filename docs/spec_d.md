@@ -16,7 +16,7 @@
 | 正常 Client（`client/client.c`） | 啟動時選擇身分：顧客（取號、查詢）、店員（叫號、查詢、統計）；顧客取號後有背景 thread 定期查詢排隊狀態 |
 | 壓力測試（`tests/test_stress.c`） | 建立至少 100 條 TCP 連線，全部連上後**同時**送出取號請求，驗證號碼唯一 |
 | 效能統計（加分） | 成功／失敗數、平均與 P95 Latency、Throughput（標明計時範圍） |
-| 異常測試（`tests/fault_test.c`） | 驗證錯誤封包、逾時與斷線處理，並確認 Server 仍可正常取號（見 §6） |
+| 異常測試（`tests/test_server_faults.c`） | 驗證錯誤封包、逾時與斷線處理，並確認 Server 仍可正常取號（見 §6） |
 | 集中測試與截圖 | 依 §8 驗證整合功能，整理真實測試結果、截圖與數據給報告和 PPT |
 
 ### 1.2 在系統中的位置
@@ -357,7 +357,9 @@ id,connected,rc,status,ticket_no,latency_ms
 
 ## 6. 異常測試
 
-根目錄執行 `make` 後，先啟動本機 Server，再於另一個終端機執行 `./bin/fault_test 127.0.0.1 9000`。測試由 `tests/fault_test.c` 實作，完成後會顯示 `RESULT: PASS` 或 `RESULT: FAIL`。它包含正常查詢與取號，若接著要壓測，請先重啟 Server。
+根目錄執行 `make` 後，先啟動本機 Server，再於另一個終端機執行 `./bin/test_server_faults 127.0.0.1 9000`。測試由 `tests/test_server_faults.c` 實作，完成後會顯示 `RESULT: PASS` 或 `RESULT: FAIL`。它包含正常查詢與取號，若接著要壓測，請先重啟 Server。
+
+輸出分成「Bad packets」（F1–F3）、「Truncation & timeout」（F4–F6）和「Post-fault check」（F7）。F7 在所有異常案例結束後送出正常取號請求，確認 Server 仍可發號。安全關閉另在 Server 終端機按 `Ctrl+C` 驗證，觀察行程是否退出及共享記憶體是否釋放。
 
 | 案例 | 送出的內容 | 預期 Server 行為（依 SPEC §2） |
 |------|------------|-------------------------------|
@@ -371,13 +373,19 @@ id,connected,rc,status,ticket_no,latency_ms
 
 F1 前後各送一次 `OP_QUERY`，比較 `current` 和 `waiting` 是否相同。F2 驗證回傳 `BAD_OPCODE`，未知指令仍計入累計請求數。
 
-實測輸出節錄：
+輸出範例節錄
 
 ```
+=== Bad packets ===
 [F1] bad CRC: status=3 (BAD_CRC), opcode=1                        PASS
 [F2] unknown opcode 99: status=2 (BAD_OPCODE), opcode=99          PASS
+
+=== Truncation & timeout ===
 [F5] 5-byte truncated header: EOF after 5.41 s                  PASS
+
+=== Post-fault check ===
 [F7] valid TAKE after faults: status=0 (OK), ticket #1            PASS
+
 RESULT: PASS
 ```
 
@@ -393,10 +401,10 @@ client/
 
 tests/
 ├── test_stress.c   壓力測試（§5）
-└── fault_test.c    異常測試（§6）
+└── test_server_faults.c    異常測試（§6）
 ```
 
-三個 `.c` 各自有 `main()`，分別產生 `bin/client`、`bin/stress_test` 與 `bin/fault_test`。
+三個 `.c` 各自有 `main()`，分別產生 `bin/client`、`bin/stress_test` 與 `bin/test_server_faults`。
 
 ### 7.2 依賴
 
@@ -405,11 +413,11 @@ tests/
 | `common/protocol.h` | A 提供，Client 和測試程式引用 |
 | `lib/libcommon.a` | A 的共用協定程式，由根目錄 Makefile 建置 |
 | `-pthread` | 系統 |
-| `-lrt` | 目前根目錄 Makefile 的 `bin/fault_test` 連結選項 |
+| `-lrt` | 目前根目錄 Makefile 的 `bin/test_server_faults` 連結選項 |
 
 ### 7.3 根目錄 Makefile
 
-根目錄 Makefile 建置 `bin/client`、`bin/stress_test`、`bin/fault_test`、`bin/server` 與 `lib/libcommon.a`。協定單元測試使用 `make common-test`，Queue 測試由 `queue/queue.mk` 建置。
+根目錄 Makefile 建置 `bin/client`、`bin/stress_test`、`bin/test_server_faults`、`bin/server` 與 `lib/libcommon.a`。協定單元測試使用 `make common-test`，Queue 測試由 `queue/queue.mk` 建置。
 
 ### 7.4 編譯參數相容性
 
@@ -423,7 +431,7 @@ Client 和測試程式使用根目錄 Makefile 的 `-std=c11 -D_POSIX_C_SOURCE=2
 
 | # | 測試 | 方法 | 預期結果 | 截圖重點 |
 |---|------|------|----------|----------|
-| T1 | 建置 | 在專案根目錄執行 `make` | 產出 `bin/server`、`bin/client`、`bin/stress_test`、`bin/fault_test` 與 `lib/libcommon.a` | `make` 的輸出 |
+| T1 | 建置 | 在專案根目錄執行 `make` | 產出 `bin/server`、`bin/client`、`bin/stress_test`、`bin/test_server_faults` 與 `lib/libcommon.a` | `make` 的輸出 |
 | T2 | 正常取號與查詢 | 開兩個 `client ... customer`，各取號一次，再查詢 | 號碼 #1、#2；查詢結果正確 | 兩個終端機畫面 |
 | T3 | 叫號與空佇列 | 用 `client ... staff` 叫號 3 次（只有 2 人排隊） | 依序叫到 #1、#2，第 3 次顯示無人排隊 | 叫號畫面 |
 | T4 | 背景查詢 thread | 顧客端取號後，店員端連續叫號 | 顧客端自動出現 `[Notification]`，叫到時顯示 `It's your turn!` | 顧客端畫面 |
@@ -431,7 +439,7 @@ Client 和測試程式使用根目錄 Makefile 的 `-std=c11 -D_POSIX_C_SOURCE=2
 | T6 | 加大壓力 | 每次重新啟動 Server 後，分別跑 200、500、1000 | 在佇列容量內測試；記錄 latency 和 throughput 的變化 | 輸出，並整理成表格或圖 |
 | T7 | 多行程證明 | T6 進行中另開終端機執行 `ps -ef \| grep server` | 看到 master 和多個 child | `ps` 輸出 |
 | T8 | 共享記憶體證明 | Server 執行中檢查 `/dev/shm/restaurant_queue` | POSIX 共享記憶體物件存在 | `ls -l /dev/shm/restaurant_queue` 輸出 |
-| T9 | 異常測試 | 對執行中的本機 Server 執行 `./bin/fault_test 127.0.0.1 9000` | F1–F7 通過，Server 在錯誤封包之後仍可取號 | 完整輸出 |
+| T9 | 異常測試 | 對執行中的本機 Server 執行 `./bin/test_server_faults 127.0.0.1 9000` | F1–F7 通過，Server 在錯誤封包之後仍可取號 | 完整輸出 |
 | T10 | Server 未啟動 | Server 關閉時執行 `client` 和 `stress_test` | 顯示無法連線，不會當掉 | 錯誤訊息 |
 | T11 | Server 中途關閉 | 客人端背景查詢中，關掉 Server 再重啟 | 背景 thread 顯示失去連線，重啟後恢復 | 客人端畫面 |
 | T12 | 安全關閉 | 對 Server 按 Ctrl+C，接著執行 `ps` 和 `ls /dev/shm` | 所有 child 結束、共享記憶體已釋放 | 前後對照 |
@@ -461,7 +469,7 @@ T12 主要是 B 的項目、T13 主要是 C 的 Queue 模組項目；D 可協助
 | Queue 容量 | 同時等待容量為 4096 | 壓測若要求所有取號成功，N 必須不超過容量，且不可有其他請求改變狀態 |
 | Server 模型 | 每條連線由 Server `fork()` 一個 Worker 處理一個請求；不是 prefork | T7 應可觀察 master 與短命 child；壓測太短時可能需較大的 N 才容易觀察 |
 | 顧客／店員身分 | 目前只有 Client 選單分流；Server 不做身分驗證 | 不可將店員模式描述為伺服器端權限控管 |
-| 異常測試工具 | `tests/fault_test.c` 已合入並通過 F1–F7 | 測試會取一張票，下一輪壓測須重啟 Server |
+| 異常測試工具 | `tests/test_server_faults.c` 已合入並通過 F1–F7 | 測試會取一張票，下一輪壓測須重啟 Server |
 | 協定整合 | A 的 `common/` 已合入 | `make` 可建置全部程式，`make common-test` 可驗證共用協定 |
 | 多 Server | `queue_shm_create()` 會先 unlink 同名共享記憶體 | 測試時只啟動一個 Server；避免第二個 Server 造成兩份獨立 Queue 狀態 |
 
@@ -475,7 +483,7 @@ T12 主要是 B 的項目、T13 主要是 C 的 Queue 模組項目；D 可協助
 | 多執行緒壓測與 CSV | 100 條連線、0 重複、等待 100 位、`GET_STATS=101`，CSV 含 100 筆結果 |
 | Queue 模組單元測試 | `make -f queue/queue.mk queue-test` 已通過 |
 | 完整建置與協定測試 | `make` 加 `-Werror` 及 `make common-test` 已通過 |
-| 異常測試與安全關閉 | `fault_test` 的 F1–F7 已通過。`SIGINT` 後 Server 正常結束並釋放共享記憶體 |
+| 異常測試與安全關閉 | `test_server_faults` 的 F1–F7 已通過。`SIGINT` 後 Server 正常結束並釋放共享記憶體 |
 
 上述結果於 2026/12/14 在 Ubuntu 驗證，測試版本為 `main`（`17dd975`）。
 
@@ -487,7 +495,7 @@ T12 主要是 B 的項目、T13 主要是 C 的 Queue 模組項目；D 可協助
 - [x] 驗證 100 條連線壓測、號碼唯一性和 CSV 匯出
 - [x] 完整建置、協定和 Queue 單元測試通過
 - [x] Client 在 Server 未啟動時顯示錯誤並退出
-- [x] `fault_test` 及 `SIGINT` 後共享記憶體釋放通過
+- [x] `test_server_faults` 及 `SIGINT` 後共享記憶體釋放通過
 - [ ] Client 正在排隊時 Server 中途關閉再重啟的情境仍待驗證
 - [ ] 補跑 200、500、1000 條連線的壓測並整理效能數據
 - [ ] 整理已驗證項目的測試環境和截圖

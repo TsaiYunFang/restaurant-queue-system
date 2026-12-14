@@ -33,6 +33,7 @@
 /bin/server
 /bin/client
 /bin/stress_test
+/bin/test_server_faults
 *.exe
 *.out
 *.app

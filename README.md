@@ -54,11 +54,11 @@ Expect `RESULT: PASS`, tickets `1..100`, `STATS total_req` of `101`, and `QUERY 
 
 ### Protocol tests, Queue tests, and monitor
 
-The protocol and Queue tests run independently. Run `fault_test` against a running Server. It sends test requests and takes a ticket, so restart the Server before running the stress test. The monitor also needs a running Server. Omit `-1` to refresh once per second.
+The protocol and Queue tests run independently. Run `test_server_faults` against a running Server. It sends test requests and takes a ticket, so restart the Server before running the stress test. The monitor also needs a running Server. Omit `-1` to refresh once per second.
 
 ```sh
 make common-test
-./bin/fault_test 127.0.0.1 9000
+./bin/test_server_faults 127.0.0.1 9000
 make -f queue/queue.mk queue-test
 make -f queue/queue.mk queue-test-nolock
 make -f queue/queue.mk build/queue_monitor
