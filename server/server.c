@@ -74,7 +74,7 @@ static int setup_signals(sigset_t *wait_mask)
  */
 static int open_listener(uint16_t port)
 {
-    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);     // 建立 Socket 並回傳 FD
     if (listener == -1) {
         return -1;
     }
@@ -92,8 +92,7 @@ static int open_listener(uint16_t port)
         return -1;
     }
     if (fcntl(listener, F_SETFL, O_NONBLOCK) == -1 ||
-        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse_address,
-                   sizeof(reuse_address)) == -1 ||
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) == -1 ||
         bind(listener, (const struct sockaddr *)&address, sizeof(address)) == -1 ||
         listen(listener, SOMAXCONN) == -1) {
         int saved_errno = errno;
@@ -107,7 +106,7 @@ static int open_listener(uint16_t port)
 
 /*
  * 用途：回收 child。關閉期間可等待到所有 child 都結束。
- * options：平時傳入 WNOHANG，關閉時傳入 0。
+ * options：平時傳入 WNOHANG（立刻回傳狀態），關閉時傳入 0（Blocked）。
  * 回傳值：0 表示目前沒有可回收的 child 或所有 child 均已結束，-1 表示 waitpid 失敗。
  */
 static int reap_children(int options)
@@ -136,12 +135,14 @@ static void serve_client(int client_fd, int listener, const sigset_t *wait_mask)
 {
     close(listener);
 
-    /* Ctrl-C 會送給前景程序群組。Child 先設定忽略 SIGINT，再解除阻擋，讓 master 統一收尾。 */
+    /* Ctrl+C 會送給前景程序群組。Child 先設定忽略 SIGINT，再解除阻擋，讓 master 統一收尾。 */
     struct sigaction ignore_interrupt = {.sa_handler = SIG_IGN};
     sigemptyset(&ignore_interrupt.sa_mask);
     /* 連線轉為阻塞模式，並限制個別 socket 收送呼叫的等待時間。 */
     const struct timeval timeout = {.tv_sec = SOCKET_TIMEOUT_SECONDS};
     int flags = fcntl(client_fd, F_GETFL);
+
+    // Worker 開始處理 Client 前的設定與錯誤檢查
     if (flags == -1 || sigaction(SIGINT, &ignore_interrupt, NULL) == -1 ||
         sigprocmask(SIG_SETMASK, wait_mask, NULL) == -1 ||
         fcntl(client_fd, F_SETFL, flags & ~O_NONBLOCK) == -1 ||
@@ -154,7 +155,7 @@ static void serve_client(int client_fd, int listener, const sigset_t *wait_mask)
 
     int result = worker_handle_request(client_fd);
     close(client_fd);
-    /* _exit() 略過 fork 前繼承的 stdio 緩衝區及 atexit 處理。 */
+    /* Worker 用 _exit() 直接結束，避免把 Master 還沒印出的內容再印一次。 */
     _exit(result == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
@@ -199,11 +200,12 @@ static int accept_clients(int listener, const sigset_t *wait_mask)
     time_t next_status_check = 0;
     const struct timespec status_timeout = {.tv_sec = STATUS_INTERVAL_SECONDS};
     while (!shutdown_requested) {
+        // 檢查 child，把當下已結束的 Worker 都回收掉
         if (reap_children(WNOHANG) == -1) {
             return -1;
         }
 
-        /* 有連線時仍定期檢查。閒置時由 pselect 逾時喚醒，避免漏掉尾端更新。 */
+        // Master 定期檢查排隊狀態：每次進入接線迴圈時，它會看現在是否到了下一次檢查時間。
         struct timespec now;
         if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= next_status_check) {
             print_queue_status("排隊", &last_total);
@@ -213,7 +215,9 @@ static int accept_clients(int listener, const sigset_t *wait_mask)
         fd_set readable;
         FD_ZERO(&readable);
         FD_SET(listener, &readable);
-        /* 原子地解除訊號阻擋並等待，避免檢查旗標後漏掉喚醒。 */
+
+        // pselect 會在開始等待連線的同時解除 SIGINT、SIGCHLD 的阻擋，避免漏掉喚醒。
+        // 若收到訊號，先執行 handler，再提早返回。
         int ready = pselect(listener + 1, &readable, NULL, NULL, &status_timeout, wait_mask);
         if (ready == -1) {
             if (errno == EINTR) {
@@ -224,7 +228,7 @@ static int accept_clients(int listener, const sigset_t *wait_mask)
         if (shutdown_requested) {
             break;
         }
-        if (ready == 0) continue;
+        if (ready == 0) continue;   // 等待逾時
 
         int client_fd = accept(listener, NULL, NULL);
         if (client_fd == -1) {
@@ -257,31 +261,37 @@ static int accept_clients(int listener, const sigset_t *wait_mask)
  */
 int main(int argc, char *argv[])
 {
+    // === 1. 解析 Port ===
     unsigned long port = DEFAULT_PORT;
     if (argc == 2) {
         char *end;
         errno = 0;
-        port = strtoul(argv[1], &end, 10);
+        port = strtoul(argv[1], &end, 10);      // 串轉換成 unsigned long（無號長整數）
         if (argv[1][0] < '0' || argv[1][0] > '9' || *end != '\0' || errno != 0 ||
             port == 0 || port > UINT16_MAX) {
             fprintf(stderr, "Port must be an integer from 1 to 65535.\n");
             return EXIT_FAILURE;
         }
-    } else if (argc > 2) {
+    } else if (argc > 2) {      // 參數量不對
         fprintf(stderr, "Usage: %s [port]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
+    // === 2. 設定 Signal ===
     sigset_t wait_mask;
     if (setup_signals(&wait_mask) == -1) {
         perror("configure signals");
         return EXIT_FAILURE;
     }
+
+    // === 3. 建立 TCP 監聽 Socket ===
     int listener = open_listener((uint16_t)port);
     if (listener == -1) {
         perror("open listener");
         return EXIT_FAILURE;
     }
+
+    // === 4. 建立 Shared Memory ===
     /* 在第一次 fork 前先建立共享記憶體，後續的 child 都會繼承映射。 */
     int queue_result = queue_shm_create();
     if (queue_result != QUEUE_OK) {
@@ -294,10 +304,14 @@ int main(int argc, char *argv[])
     server_log("Listening on %s:%lu", listen_address, port);
     print_queue_status("啟動", NULL);
     int exit_status = EXIT_SUCCESS;
+
+    // === 5. 開始接受 Client ===
     if (accept_clients(listener, &wait_mask) == -1) {
         perror("serve connections");
         exit_status = EXIT_FAILURE;
     }
+
+    // === 6. 關閉 Server ===
     close(listener);
     server_log("[關閉] 已停止接受新連線，等待 Worker 結束");
 
